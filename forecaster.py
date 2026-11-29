@@ -13,10 +13,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 from forecasting_tools import (
     BinaryQuestion,
     DateQuestion,
@@ -24,6 +26,7 @@ from forecasting_tools import (
     MultipleChoiceQuestion,
     NumericDistribution,
     NumericQuestion,
+    Percentile,
     PredictedOption,
     PredictedOptionList,
     ReasonedPrediction,
@@ -41,7 +44,12 @@ from market_pulse import spot_time
 logger = logging.getLogger(__name__)
 
 # Bump on every change that can alter forecasts, so results can be traced to a version.
-BOT_VERSION = "2026-11-27.1"  # 27 Nov: multiple-choice answers read in the question's order, not by the parser
+BOT_VERSION = "2026-11-29.1"  # 29 Nov: numeric and discrete forecasts widened by 1.1 (FutureEval and MiniBench)
+
+# Final numeric and discrete forecasts are spread out by this factor around their median (see
+# widen_distribution), on questions whose tournament slug contains one of these.
+NUMERIC_WIDEN = 1.1
+WIDEN_TOURNAMENTS = ("futureeval", "minibench")
 
 LOG_DIR = Path(__file__).parent / "private" / "forecast_logs"  # the private repo, cloned into private/
 # Dry runs and bot-testing-area runs go here so they never mix with real forecasts.
@@ -233,6 +241,40 @@ def keep_values_increasing(distribution: NumericDistribution) -> NumericDistribu
     return type(distribution)(**{**distribution.model_dump(), "declared_percentiles": kept})
 
 
+def widen_distribution(distribution: NumericDistribution, factor: float) -> NumericDistribution:
+    """The forecast spread out around its median by factor, on the question's own 0-to-1 axis (so
+    a log-scaled question widens in log terms): the CDF at location u becomes the old CDF at
+    m + (u - m) / factor, m the median's location, so every point is factor times as far from
+    the median. Past a closed bound nothing can lie, so mass pushed there stays in the edge bin.
+    Works on the combined forecast's own points, which lie on the question's CDF grid (else on
+    the CDF the library would submit), so the library standardizes it once when it submits, as
+    it does unwidened forecasts; that also restores the minimum step the stretch can shrink."""
+    if factor == 1:
+        return distribution
+    cdf = distribution.get_cdf()
+    own = sorted(distribution.declared_percentiles, key=lambda p: p.percentile)
+    if len(own) == len(cdf) and all(math.isclose(a.value, b.value, rel_tol=1e-9, abs_tol=1e-9) for a, b in zip(own, cdf)):
+        cdf = own
+    heights = np.array([p.percentile for p in cdf])
+    u = np.linspace(0, 1, len(heights))
+    m = float(np.interp(0.5, heights, u))
+    stretched = np.interp(m + (u - m) / factor, u, heights)
+    if not distribution.open_lower_bound:
+        stretched[0] = 0.0
+    if not distribution.open_upper_bound:
+        stretched[-1] = 1.0
+    points = [Percentile(percentile=float(h), value=p.value) for h, p in zip(stretched, cdf)]
+    fields = distribution.model_dump(exclude={"declared_percentiles", "strict_validation"})
+    return type(distribution)(**fields, declared_percentiles=points, strict_validation=False)
+
+
+def widens(question: MetaculusQuestion) -> bool:
+    """Numeric and discrete questions in the tournaments the widening was tested on."""
+    return isinstance(question, NumericQuestion) and any(
+        hint in slug for slug in (question.tournament_slugs or []) for hint in WIDEN_TOURNAMENTS
+    )
+
+
 def combine_research_reports(first: str, second: str) -> str:
     """Both research reports as one text, for forecasts that read both."""
     return (
@@ -323,6 +365,8 @@ class ClaudeForecaster(FallTemplateBot2026):
             return shrink_binary(aggregate)  # see calibration.py
         if isinstance(question, MultipleChoiceQuestion):
             return restore_option_names(floor_options(aggregate), question.options)
+        if isinstance(aggregate, NumericDistribution) and widens(question):
+            return widen_distribution(aggregate, NUMERIC_WIDEN)
         return aggregate
 
     async def _make_prediction(self, question: MetaculusQuestion, research: str):

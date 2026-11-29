@@ -542,6 +542,69 @@ def test_forecast_already_in_order_is_left_alone() -> None:
     assert forecaster.keep_values_increasing(member) is member
 
 
+def numeric_question(slug: str = "fall-futureeval-2026", **bounds):
+    from forecasting_tools import NumericQuestion
+
+    fields = {"upper_bound": 100.0, "lower_bound": 0.0, "open_lower_bound": True, "open_upper_bound": True, **bounds}
+    return NumericQuestion(question_text="How many?", tournament_slugs=[slug], **fields)
+
+
+def combined_forecast(question, values: tuple[float, ...]):
+    """Two copies of one forecast, combined by the bot as it would be submitted."""
+    from forecasting_tools import NumericDistribution, Percentile
+
+    raw = [Percentile(percentile=p / 100, value=v) for p, v in zip(PERCENTILES, values)]
+    member = NumericDistribution.from_question(raw, question)
+    bot = object.__new__(forecaster.ClaudeForecaster)
+    return asyncio.run(bot._aggregate_predictions([member, member], question))
+
+
+def cdf_location(cdf, height: float) -> float:
+    """Where on the question's 0-to-1 axis the CDF reaches height."""
+    import numpy as np
+
+    heights = [p.percentile for p in cdf]
+    return float(np.interp(height, heights, np.linspace(0, 1, len(heights))))
+
+
+def test_numeric_forecasts_are_widened_around_their_median() -> None:
+    values = (20, 28, 32, 37, 41, 44, 47, 50, 53, 57, 62, 66, 75)
+    kept = combined_forecast(numeric_question("market-pulse-26q4"), values).get_cdf()
+    widened = combined_forecast(numeric_question(), values).get_cdf()  # passes the library's checks
+    median = cdf_location(kept, 0.5)
+    assert abs(cdf_location(widened, 0.5) - median) < 0.002
+    for height in (0.1, 0.25, 0.75, 0.9):
+        stretch = (cdf_location(widened, height) - median) / (cdf_location(kept, height) - median)
+        assert abs(stretch - forecaster.NUMERIC_WIDEN) < 0.02, (height, stretch)
+
+
+def test_widening_keeps_closed_bounds_and_works_on_log_and_discrete_questions() -> None:
+    closed = combined_forecast(numeric_question(open_lower_bound=False, open_upper_bound=False), (2, 4, 6, 10, 14, 18, 22, 26, 30, 36, 44, 52, 70)).get_cdf()
+    assert closed[0].percentile == 0 and closed[-1].percentile == 1
+    log_question = numeric_question(lower_bound=1.0, upper_bound=1000.0, zero_point=0.0)
+    values = (3, 6, 9, 15, 22, 30, 40, 52, 68, 90, 130, 170, 300)
+    kept = combined_forecast(numeric_question("animal-futures", lower_bound=1.0, upper_bound=1000.0, zero_point=0.0), values).get_cdf()
+    widened = combined_forecast(log_question, values).get_cdf()
+    median = cdf_location(kept, 0.5)
+    stretch = (cdf_location(widened, 0.9) - median) / (cdf_location(kept, 0.9) - median)
+    assert abs(stretch - forecaster.NUMERIC_WIDEN) < 0.02, stretch  # in log terms, on the question's own axis
+    from forecasting_tools import DiscreteQuestion
+
+    discrete = DiscreteQuestion(question_text="How many?", tournament_slugs=["minibench"], lower_bound=1.5, upper_bound=25.5,
+                                open_lower_bound=True, open_upper_bound=True, cdf_size=25)
+    cdf = combined_forecast(discrete, (2, 3, 4, 5, 6, 8, 10, 13, 18, 22, 24, 25, 30)).get_cdf()
+    assert len(cdf) == 25
+
+
+def test_only_futureeval_and_minibench_numeric_questions_are_widened() -> None:
+    from forecasting_tools import BinaryQuestion
+
+    assert forecaster.widens(numeric_question("fall-futureeval-2026")) and forecaster.widens(numeric_question("minibench"))
+    assert forecaster.widens(numeric_question("spring-futureeval-2027"))  # the next season's slug, if it follows the pattern
+    assert not forecaster.widens(numeric_question("market-pulse-26q4")) and not forecaster.widens(numeric_question("animal-futures"))
+    assert not forecaster.widens(BinaryQuestion(question_text="Will it?", tournament_slugs=["fall-futureeval-2026"]))
+
+
 def both_reports_bot(research_for, seen: list):
     """A bot whose research and forecasts are stubs, to test how the two reports are shared."""
     bot = object.__new__(forecaster.ClaudeForecaster)
