@@ -361,6 +361,76 @@ def forecasts_table(since: datetime) -> str:
     return header + "\n" + "\n".join(rows)
 
 
+def _kind(status) -> str:
+    """"ok", "empty", "off", "failed" or "no queries" from a logged source status; "missing" if unset."""
+    return str(status).split(":")[0] if status else "missing"
+
+
+def research_sources(since: datetime, log_dir: Path = LOG_DIR) -> str:
+    """Whether each research source answered on the week's questions, from the logs' sources field
+    (logged from 2 Dec 2026). The bot carries on without a source that fails, so a source that
+    has stopped working shows nowhere else: one that answered on none of the week's questions is
+    marked STOPPED."""
+    logs, older = [], 0
+    for path in sorted(log_dir.glob("*/*.json")):
+        if path.parent.name < since.strftime("%Y-%m-%d"):
+            continue
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            started = datetime.fromisoformat(entry["started_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if started < since:
+            continue
+        if "sources" in entry:
+            logs.append(entry["sources"])
+        else:
+            older += 1
+    if not logs:
+        return "No question logs with source checks yet." + (f" {older} older logs predate them." if older else "")
+    n = len(logs)
+    lines = [f"{n} questions logged with source checks" + (f" ({older} older logs without them not counted)" if older else "") + "."]
+
+    def line(name: str, statuses: list, empty_answers: bool = True) -> str:
+        # A news search always finds some articles, so news that is empty everywhere has stopped too.
+        kinds = [_kind(s) for s in statuses]
+        answered = sum(k == "ok" or (empty_answers and k == "empty") for k in kinds)
+        counts = ", ".join(f"{k} {kinds.count(k)}" for k in ("ok", "empty", "failed", "off", "no queries", "missing") if kinds.count(k))
+        text = f"  - {name}: {counts}."
+        errors = [s for s in statuses if _kind(s) == "failed"]
+        if errors:
+            text += f" Last error: {errors[-1][len('failed: '):][:120]}"
+        if kinds.count("off") == n:
+            return f"  - {name}: off on all {n} (no key)."
+        if answered == 0:
+            text = f"  - STOPPED: {name} answered on none of the {n} questions ({counts}), so the bot forecast without it." + (
+                f" Last error: {errors[-1][len('failed: '):][:120]}" if errors else ""
+            )
+        return text
+
+    lines.append(line("AskNews news", [s.get("news") for s in logs], empty_answers=False))
+    sites = sorted({site for s in logs for site in (s.get("markets") or {})})
+    for site in sites:
+        label = "Metaculus community predictions" if site == "metaculus" else f"{site.capitalize()} markets"
+        lines.append(line(label, [(s.get("markets") or {}).get(site) for s in logs]))
+    failed = [s["evidence"] for s in logs if s.get("evidence")]
+    if failed:
+        lines.append(f"  - Evidence collection failed or timed out on {len(failed)} questions (last: {failed[-1][len('failed: '):][:120]}).")
+    lines.append(f"  - Statistical baseline: {sum(s.get('baseline') == 'ok' for s in logs)} of {n} (only some numeric questions have one).")
+    short = [s for s in logs if s.get("research_reports", 0) < s.get("research_reports_wanted", 0)]
+    text = f"  - Research reports: all came back on {n - len(short)} of {n}."
+    if short:
+        errors = [e for s in short for e in s.get("research_errors", [])]
+        text += f" {len(short)} questions had fewer" + (f" (last error: {errors[-1][len('failed: '):][:120]})." if errors else ".")
+    lines.append(text)
+    searched = sum((s.get("web_searches") or 0) > 0 for s in logs)
+    if searched == 0:
+        lines.append(f"  - STOPPED: web search, used by the research on none of the {n} questions.")
+    else:
+        lines.append(f"  - Web search: used on {searched} of {n} questions ({sum(s.get('web_searches') or 0 for s in logs)} searches).")
+    return "\n".join(lines)
+
+
 def failed_runs(since: datetime) -> str:
     token, repo = os.getenv("GH_TOKEN"), os.getenv("GITHUB_REPOSITORY")
     if not token or not repo:
@@ -455,6 +525,7 @@ async def build_report() -> str:
         "Questions and answers (last 7 days)": forecasts_table(since),
         "Resolved (last 7 days)": resolved_since(since, now),
         "Missed questions": await missed_questions(since),
+        "Research sources (last 7 days)": research_sources(since),
         "Main season leaderboard": leaderboard(MAIN_PROJECT),
         "Current MiniBench leaderboard": (
             leaderboard(mb) if (mb := current_minibench_id()) else "No active MiniBench round found."
@@ -474,6 +545,7 @@ async def build_report() -> str:
             "Remember the leaderboard is noisy until many questions resolve. "
             "Runs that never started a job were GitHub outages and need no action. A forecast that failed "
             "but went in on a later try was not missed and needs no action unless it keeps happening. "
+            "A research source marked STOPPED needs attention: the bot is forecasting without it. "
             "Never use em dashes.\n\n" + body
         )
     except Exception as e:  # noqa: BLE001 - the summary is optional

@@ -440,7 +440,7 @@ def test_stalled_news_call_fails_within_its_limit() -> None:
     async def no_queries(question):
         return []
 
-    async def empty(queries):
+    async def empty(queries, sites=None):
         return ""
 
     real = evidence.asknews_articles, evidence.make_search_queries, evidence.market_and_metaculus_evidence, evidence.ASKNEWS_TIMEOUT_SECONDS
@@ -453,16 +453,142 @@ def test_stalled_news_call_fails_within_its_limit() -> None:
 
 
 def test_stalled_evidence_does_not_stop_the_research() -> None:
-    async def stalled(question):
+    async def stalled(question, sources=None):
         await asyncio.sleep(3600)
 
     real = forecaster.gather_evidence, forecaster.EVIDENCE_TIMEOUT_SECONDS
     forecaster.gather_evidence, forecaster.EVIDENCE_TIMEOUT_SECONDS = stalled, 0.05
     try:
         bot = object.__new__(forecaster.ClaudeForecaster)
-        assert asyncio.run(bot._collect_evidence(SimpleNamespace(page_url="x", api_json={}))) == ("", "")
+        q = SimpleNamespace(id_of_question=None, id_of_post=None, page_url="x", api_json={})
+        assert asyncio.run(bot._collect_evidence(q)) == ("", "")
+        assert bot._sources(q)["evidence"].startswith("failed: TimeoutError")  # and the log says so
     finally:
         forecaster.gather_evidence, forecaster.EVIDENCE_TIMEOUT_SECONDS = real
+
+
+def test_each_evidence_source_records_whether_it_answered() -> None:
+    import evidence
+
+    async def two_articles(question):
+        return "- 2026-12-01: a. [source](u)\n- 2026-11-30: b. [source](u)"
+
+    async def wallet_empty(question):
+        raise RuntimeError("wallet empty")
+
+    async def one_query(question):
+        return ["q"]
+
+    def _kalshi(query):
+        return ["- Kalshi: x"]
+
+    def _polymarket(query):
+        raise ConnectionError("down")
+
+    def _manifold(query):
+        return []
+
+    def _metaculus(query):
+        return []
+
+    names = ("asknews_articles", "make_search_queries", "_kalshi", "_polymarket", "_manifold", "_metaculus")
+    real = {n: getattr(evidence, n) for n in names}
+    real_key = os.environ.pop("ASKNEWS_API_KEY", None), os.environ.pop("ASKNEWS_CLIENT_ID", None)
+    stubs = {"asknews_articles": two_articles, "make_search_queries": one_query, "_kalshi": _kalshi,
+             "_polymarket": _polymarket, "_manifold": _manifold, "_metaculus": _metaculus}
+    for n, f in stubs.items():
+        setattr(evidence, n, f)
+    try:
+        sources: dict = {}
+        news, markets = asyncio.run(evidence.gather_evidence(None, sources))
+        assert news.count("\n") == 1 and "Kalshi" in markets
+        assert sources == {"news": "ok", "news_articles": 2, "markets": {
+            "kalshi": "ok", "polymarket": "failed: ConnectionError: down", "manifold": "empty", "metaculus": "empty"}}
+        evidence.asknews_articles = wallet_empty
+        sources = {}
+        asyncio.run(evidence.gather_evidence(None, sources))
+        assert sources["news"] == "failed: RuntimeError: wallet empty" and sources["news_articles"] == 0
+        evidence.asknews_articles = real["asknews_articles"]  # without a key it returns nothing
+        sources = {}
+        asyncio.run(evidence.gather_evidence(None, sources))
+        assert sources["news"] == "off"
+        news, markets = asyncio.run(evidence.gather_evidence(None))  # callers without a record still work
+        assert news == "" and markets.endswith("- Kalshi: x")
+    finally:
+        for n, f in real.items():
+            setattr(evidence, n, f)
+        for name, value in zip(("ASKNEWS_API_KEY", "ASKNEWS_CLIENT_ID"), real_key):
+            if value is not None:
+                os.environ[name] = value
+
+
+def test_log_records_research_reports_failures_and_web_searches() -> None:
+    bot = run_bot.make_bot("question", publish=False)
+    q = SimpleNamespace(id_of_question=7, id_of_post=None, page_url="u", question_text="x", resolution_criteria="",
+                        fine_print="", background_info="", close_time=None, scheduled_resolution_time=None)
+
+    async def short(prompt):
+        return "too short"
+
+    async def research_once():
+        collected = asyncio.get_running_loop().create_future()
+        collected.set_result(("", ""))
+        bot._evidence_by_question["7"] = collected  # evidence already collected
+        bot._sources(q)["news"] = "ok"
+        bot.get_llm("researcher", "llm").invoke = short
+        try:
+            await bot.run_research(q)
+        except ValueError:
+            return
+        raise AssertionError("short research should fail")
+
+    asyncio.run(research_once())
+    collections = [SimpleNamespace(research_report="report"), SimpleNamespace(research_report=None)]
+    usage = [{"purpose": "research", "web_searches": 3}, {"purpose": "research", "web_searches": 2},
+             {"purpose": "forecast", "web_searches": 9}]
+    record = bot.source_record("7", collections, usage)
+    assert record["news"] == "ok" and record["research_errors"][0].startswith("failed: ValueError: Research too short")
+    assert (record["research_reports"], record["research_reports_wanted"], record["web_searches"]) == (1, 2, 5)
+    again = bot.source_record("7", [], [])  # taken once logged, so a later forecast starts afresh
+    assert again["research_reports"] == 0 and "news" not in again
+
+
+def test_weekly_report_marks_a_research_source_that_answered_nowhere() -> None:
+    import tempfile
+    import weekly_report
+
+    def log(folder, name, started, sources=None):
+        entry = {"started_at": started.isoformat()}
+        if sources is not None:
+            entry["sources"] = sources
+        day = Path(folder) / started.strftime("%Y-%m-%d")
+        day.mkdir(exist_ok=True)
+        (day / name).write_text(json.dumps(entry), encoding="utf-8")
+
+    now = datetime(2026, 12, 9, 6, tzinfo=timezone.utc)
+    dead = {"news": "failed: RuntimeError: wallet empty", "news_articles": 0, "baseline": "none",
+            "markets": {"kalshi": "ok", "polymarket": "failed: ConnectionError: down"},
+            "research_reports": 2, "research_reports_wanted": 2, "web_searches": 4}
+    with tempfile.TemporaryDirectory() as folder:
+        log(folder, "a.json", now - timedelta(days=1), dead)
+        log(folder, "b.json", now - timedelta(days=2), {**dead, "news": "empty", "baseline": "ok", "research_reports": 1,
+                                                      "research_errors": ["failed: TimeoutError: research call"], "web_searches": 0})
+        log(folder, "c.json", now - timedelta(days=3))  # from before source checks
+        log(folder, "d.json", now - timedelta(days=8), {**dead, "news": "ok"})  # last week
+        text = weekly_report.research_sources(now - timedelta(days=7), log_dir=Path(folder))
+        assert text.startswith("2 questions logged with source checks (1 older logs without them not counted)."), text
+        assert "STOPPED: AskNews news answered on none of the 2 questions (empty 1, failed 1)" in text and "wallet empty" in text
+        assert "STOPPED: Polymarket markets answered on none" in text and "Kalshi markets: ok 2." in text
+        assert "Statistical baseline: 1 of 2" in text
+        assert "Research reports: all came back on 1 of 2. 1 questions had fewer (last error: TimeoutError: research call)." in text
+        assert "Web search: used on 1 of 2 questions (4 searches)." in text
+        healthy = {**dead, "news": "ok", "markets": {"kalshi": "empty"}}
+        log(folder, "a.json", now - timedelta(days=1), healthy)
+        log(folder, "b.json", now - timedelta(days=2), {**healthy, "news": "off", "web_searches": 0})
+        text = weekly_report.research_sources(now - timedelta(days=7), log_dir=Path(folder))
+        assert "STOPPED" not in text and "AskNews news: ok 1, off 1." in text, text
+    with tempfile.TemporaryDirectory() as folder:
+        assert weekly_report.research_sources(now, log_dir=Path(folder)) == "No question logs with source checks yet."
 
 
 def test_timeout_kills_a_call_and_its_children() -> None:

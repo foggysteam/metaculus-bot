@@ -36,7 +36,7 @@ from forecasting_tools.data_models.forecast_report import ForecastReport, Resear
 
 from calibration import floor_options, shrink_binary
 from claude_code_llm import USAGE_LEDGER, ClaudeCodeLlm, as_of_date, current_question_id
-from evidence import gather_evidence
+from evidence import failure, gather_evidence
 from numeric_baseline import statistical_baseline
 from main import FallTemplateBot2026
 from market_pulse import spot_time
@@ -321,6 +321,7 @@ class ClaudeForecaster(FallTemplateBot2026):
         self._research_by_question: dict[str, list] = {}
         self._evidence_by_question: dict[str, asyncio.Future] = {}
         self._reports_by_question: dict[str, list[asyncio.Future]] = {}
+        self._sources_by_question: dict[str, dict] = {}
         self._framing_turn: dict[str, int] = {}
 
     async def forecast_questions(self, questions, return_exceptions: bool = False):
@@ -335,6 +336,22 @@ class ClaudeForecaster(FallTemplateBot2026):
     @staticmethod
     def _question_key(question: MetaculusQuestion) -> str:
         return str(question.id_of_question or question.id_of_post or question.page_url)
+
+    def _sources(self, question: MetaculusQuestion) -> dict:
+        """What each research source returned for this question, for its log (see source_record)."""
+        return self.__dict__.setdefault("_sources_by_question", {}).setdefault(self._question_key(question), {})
+
+    def source_record(self, key: str, collections: list, usage: list[dict]) -> dict:
+        """Whether each source answered: news, market sites and baseline from evidence collection,
+        how many research reports came back (and why any failed), and the research calls' web
+        searches. A source that keeps failing or coming back empty shows in the weekly report."""
+        record = self.__dict__.get("_sources_by_question", {}).pop(key, {})
+        return {
+            **record,
+            "research_reports": sum(1 for c in collections if c.research_report),
+            "research_reports_wanted": self.research_reports_per_question,
+            "web_searches": sum(u.get("web_searches") or 0 for u in usage if u.get("purpose") == "research"),
+        }
 
     async def _run_individual_question(self, question: MetaculusQuestion) -> ForecastReport:
         key = self._question_key(question)
@@ -434,6 +451,7 @@ class ClaudeForecaster(FallTemplateBot2026):
         self._evidence_by_question.pop(key, None)
         self._reports_by_question.pop(key, None)
         usage = USAGE_LEDGER.for_question(key)
+        sources = self.source_record(key, collections, usage)
         notional_cost = round(sum(u["notional_cost_usd"] for u in usage), 4)
         entry = {
             "logged_at": datetime.now(timezone.utc).isoformat(),
@@ -456,6 +474,7 @@ class ClaudeForecaster(FallTemplateBot2026):
                 "scheduled_resolution_time": _fmt_time(question.scheduled_resolution_time),
             },
             "research": [c.research_report for c in collections],
+            "sources": sources,
             "forecasts": [
                 {"value": describe_prediction(p.prediction_value), "reasoning": p.reasoning}
                 for c in collections
@@ -530,14 +549,18 @@ class ClaudeForecaster(FallTemplateBot2026):
         )
 
     async def _collect_evidence(self, question: MetaculusQuestion) -> tuple[str, str]:
+        sources = self._sources(question)
         try:
             (news, markets), baseline = await asyncio.wait_for(
-                asyncio.gather(gather_evidence(question), statistical_baseline(question)),
+                asyncio.gather(gather_evidence(question, sources), statistical_baseline(question)),
                 EVIDENCE_TIMEOUT_SECONDS,
             )
         except Exception as e:  # noqa: BLE001 - the research call can still search for itself
             logger.warning(f"Evidence collection failed for {question.page_url}: {type(e).__name__}: {e}")
+            sources["evidence"] = failure(e)
             return "", ""
+        # statistical_baseline swallows its own errors, so "none" also covers a baseline that failed
+        sources["baseline"] = "ok" if baseline else "none"
         if baseline:
             markets = f"{markets}\n\nStatistical baseline:\n{baseline}".strip()
         return news, markets
@@ -574,9 +597,13 @@ class ClaudeForecaster(FallTemplateBot2026):
                     "\n\nPrediction market and Metaculus prices already collected "
                     f"by code (use them in section 5):\n{markets}"
                 )
-            research = await researcher.invoke(prompt)
-            if len(research) < MIN_RESEARCH_CHARS:
-                raise ValueError(f"Research too short to use: {research[:200]}")
+            try:
+                research = await researcher.invoke(prompt)
+                if len(research) < MIN_RESEARCH_CHARS:
+                    raise ValueError(f"Research too short to use: {research[:200]}")
+            except Exception as e:
+                self._sources(question).setdefault("research_errors", []).append(failure(e))
+                raise
             if markets:
                 # Forecasters see the raw prices too, in case the summary drops them.
                 research += f"\n\n## Raw prediction market and Metaculus prices\n{markets}"

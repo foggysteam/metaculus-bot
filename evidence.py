@@ -4,8 +4,8 @@ Evidence gathered by code (not by the model) before research:
 - Prediction markets: Kalshi, Polymarket and Manifold prices for matching markets.
 - Metaculus main site: community predictions on related questions, when the API shows them.
 
-Every source is optional and failures are swallowed: missing evidence must never
-stop a forecast. Using public forecasts from other platforms and from Metaculus
+Every source is optional and failures are swallowed (each question's log records what
+every source returned): missing evidence must never stop a forecast. Using public forecasts from other platforms and from Metaculus
 itself is explicitly allowed by the FutureEval rules.
 """
 from __future__ import annotations
@@ -59,7 +59,7 @@ ASKNEWS_TIMEOUT_SECONDS = 90  # includes waiting up to 11 seconds for the rate l
 
 
 async def asknews_articles(question: MetaculusQuestion) -> str:
-    if not os.getenv("ASKNEWS_API_KEY") and not os.getenv("ASKNEWS_CLIENT_ID"):
+    if not asknews_configured():
         return ""
     from asknews_sdk import AsyncAskNewsSDK
 
@@ -197,31 +197,60 @@ def _metaculus(query: str) -> list[str]:
     return out
 
 
-async def market_and_metaculus_evidence(queries: list[str]) -> str:
+def failure(e: BaseException) -> str:
+    """How a source that raised is recorded in the question's log."""
+    return f"failed: {type(e).__name__}: {str(e)[:150]}"
+
+
+async def market_and_metaculus_evidence(queries: list[str], sites: dict | None = None) -> str:
+    """Matching markets and community predictions. Each site's errors are swallowed so one site
+    cannot stop the others; if sites is given, it gets each site's result ("ok", "empty", or
+    "failed: ..." when every query to it failed), so a site that has stopped answering shows."""
     lines: list[str] = []
     seen: set[str] = set()
     for fetch in (_kalshi, _polymarket, _manifold, _metaculus):
+        found, answered, error = 0, False, None
         for query in queries:
             try:
                 for line in await asyncio.to_thread(fetch, query):
+                    found += 1
                     if line not in seen:
                         seen.add(line)
                         lines.append(line)
+                answered = True
             except Exception as e:  # noqa: BLE001
+                error = error or e
                 logger.info(f"{fetch.__name__} lookup failed for '{query}': {e}")
+        if sites is not None:
+            name = fetch.__name__.lstrip("_")
+            sites[name] = "ok" if found else "empty" if answered else failure(error) if error else "no queries"
     return "\n".join(lines)
 
 
-async def gather_evidence(question: MetaculusQuestion) -> tuple[str, str]:
-    """Returns (news, markets). Either may be empty."""
+def asknews_configured() -> bool:
+    return bool(os.getenv("ASKNEWS_API_KEY") or os.getenv("ASKNEWS_CLIENT_ID"))
+
+
+async def gather_evidence(question: MetaculusQuestion, sources: dict | None = None) -> tuple[str, str]:
+    """Returns (news, markets). Either may be empty. If sources is given, it gets what each source
+    returned, for the question's log: news "ok", "empty", "off" (no key) or "failed: ...", the
+    number of articles, and each market site's result."""
     queries = await make_search_queries(question)
+    sites: dict = {}
     news, markets = await asyncio.gather(
         # The SDK has no timeout of its own and ignores one passed to it, and a stalled call
         # would hold the lock above and the research lock, stopping every other question.
         asyncio.wait_for(asknews_articles(question), ASKNEWS_TIMEOUT_SECONDS),
-        market_and_metaculus_evidence(queries),
+        market_and_metaculus_evidence(queries, sites),
         return_exceptions=True,
     )
+    if sources is not None:
+        if isinstance(news, BaseException):
+            sources["news"] = failure(news)
+        else:
+            sources["news"] = "ok" if news else "empty" if asknews_configured() else "off"
+        sources["news_articles"] = 0 if isinstance(news, BaseException) else len(news.splitlines())
+        sources["markets"] = {"lookup": failure(markets)} if isinstance(markets, BaseException) else sites
     if isinstance(news, BaseException):
         logger.warning(f"AskNews failed: {news}")
         news = ""
