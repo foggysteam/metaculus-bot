@@ -44,11 +44,12 @@ from market_pulse import spot_time
 logger = logging.getLogger(__name__)
 
 # Bump on every change that can alter forecasts, so results can be traced to a version.
-BOT_VERSION = "2026-11-29.1"  # 29 Nov: numeric and discrete forecasts widened by 1.1 (FutureEval and MiniBench)
+BOT_VERSION = "2026-12-06.1"  # 6 Dec: numeric and discrete forecasts widened above the median only, by 1.2 (FutureEval and MiniBench)
 
-# Final numeric and discrete forecasts are spread out by this factor around their median (see
-# widen_distribution), on questions whose tournament slug contains one of these.
-NUMERIC_WIDEN = 1.1
+# Final numeric and discrete forecasts are stretched away from their median by these factors, below
+# and above it (see widen_distribution), on questions whose tournament slug contains one of these.
+NUMERIC_WIDEN_BELOW = 1.0
+NUMERIC_WIDEN_ABOVE = 1.2
 WIDEN_TOURNAMENTS = ("futureeval", "minibench")
 
 LOG_DIR = Path(__file__).parent / "private" / "forecast_logs"  # the private repo, cloned into private/
@@ -241,15 +242,16 @@ def keep_values_increasing(distribution: NumericDistribution) -> NumericDistribu
     return type(distribution)(**{**distribution.model_dump(), "declared_percentiles": kept})
 
 
-def widen_distribution(distribution: NumericDistribution, factor: float) -> NumericDistribution:
-    """The forecast spread out around its median by factor, on the question's own 0-to-1 axis (so
-    a log-scaled question widens in log terms): the CDF at location u becomes the old CDF at
-    m + (u - m) / factor, m the median's location, so every point is factor times as far from
-    the median. Past a closed bound nothing can lie, so mass pushed there stays in the edge bin.
+def widen_distribution(distribution: NumericDistribution, below: float, above: float) -> NumericDistribution:
+    """The forecast stretched away from its median, by below under the median and by above over it,
+    on the question's own 0-to-1 axis (so a log-scaled question widens in log terms): the CDF at
+    location u becomes the old CDF at m + (u - m) / factor, m the median's location and factor the
+    one for u's side, so every point is factor times as far from the median and the median stays.
+    Past a closed bound nothing can lie, so mass pushed there stays in the edge bin.
     Works on the combined forecast's own points, which lie on the question's CDF grid (else on
     the CDF the library would submit), so the library standardizes it once when it submits, as
     it does unwidened forecasts; that also restores the minimum step the stretch can shrink."""
-    if factor == 1:
+    if below == 1 and above == 1:
         return distribution
     cdf = distribution.get_cdf()
     own = sorted(distribution.declared_percentiles, key=lambda p: p.percentile)
@@ -258,7 +260,7 @@ def widen_distribution(distribution: NumericDistribution, factor: float) -> Nume
     heights = np.array([p.percentile for p in cdf])
     u = np.linspace(0, 1, len(heights))
     m = float(np.interp(0.5, heights, u))
-    stretched = np.interp(m + (u - m) / factor, u, heights)
+    stretched = np.interp(m + (u - m) / np.where(u > m, above, below), u, heights)
     if not distribution.open_lower_bound:
         stretched[0] = 0.0
     if not distribution.open_upper_bound:
@@ -383,7 +385,7 @@ class ClaudeForecaster(FallTemplateBot2026):
         if isinstance(question, MultipleChoiceQuestion):
             return restore_option_names(floor_options(aggregate), question.options)
         if isinstance(aggregate, NumericDistribution) and widens(question):
-            return widen_distribution(aggregate, NUMERIC_WIDEN)
+            return widen_distribution(aggregate, NUMERIC_WIDEN_BELOW, NUMERIC_WIDEN_ABOVE)
         return aggregate
 
     async def _make_prediction(self, question: MetaculusQuestion, research: str):

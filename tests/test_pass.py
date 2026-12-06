@@ -693,15 +693,27 @@ def cdf_location(cdf, height: float) -> float:
     return float(np.interp(height, heights, np.linspace(0, 1, len(heights))))
 
 
-def test_numeric_forecasts_are_widened_around_their_median() -> None:
+def test_numeric_forecasts_are_widened_by_side_around_their_median() -> None:
     values = (20, 28, 32, 37, 41, 44, 47, 50, 53, 57, 62, 66, 75)
     kept = combined_forecast(numeric_question("market-pulse-26q4"), values).get_cdf()
     widened = combined_forecast(numeric_question(), values).get_cdf()  # passes the library's checks
     median = cdf_location(kept, 0.5)
     assert abs(cdf_location(widened, 0.5) - median) < 0.002
-    for height in (0.1, 0.25, 0.75, 0.9):
+    for height, factor in ((0.1, forecaster.NUMERIC_WIDEN_BELOW), (0.25, forecaster.NUMERIC_WIDEN_BELOW),
+                           (0.75, forecaster.NUMERIC_WIDEN_ABOVE), (0.9, forecaster.NUMERIC_WIDEN_ABOVE)):
         stretch = (cdf_location(widened, height) - median) / (cdf_location(kept, height) - median)
-        assert abs(stretch - forecaster.NUMERIC_WIDEN) < 0.02, (height, stretch)
+        assert abs(stretch - factor) < 0.02, (height, stretch)
+    assert forecaster.NUMERIC_WIDEN_ABOVE > forecaster.NUMERIC_WIDEN_BELOW == 1  # only the upper tail moves
+    from forecasting_tools import NumericDistribution, Percentile
+
+    question = numeric_question("market-pulse-26q4")
+    member = NumericDistribution.from_question([Percentile(percentile=p / 100, value=v) for p, v in zip(PERCENTILES, values)], question)
+    for below, above in ((1.1, 1.1), (1.3, 1.0)):  # either side can stretch on its own
+        both = forecaster.widen_distribution(member, below, above).get_cdf()
+        for height, factor in ((0.1, below), (0.9, above)):
+            stretch = (cdf_location(both, height) - median) / (cdf_location(kept, height) - median)
+            assert abs(stretch - factor) < 0.02, (below, above, height, stretch)
+    assert forecaster.widen_distribution(member, 1, 1) is member
 
 
 def test_widening_keeps_closed_bounds_and_works_on_log_and_discrete_questions() -> None:
@@ -712,8 +724,9 @@ def test_widening_keeps_closed_bounds_and_works_on_log_and_discrete_questions() 
     kept = combined_forecast(numeric_question("animal-futures", lower_bound=1.0, upper_bound=1000.0, zero_point=0.0), values).get_cdf()
     widened = combined_forecast(log_question, values).get_cdf()
     median = cdf_location(kept, 0.5)
-    stretch = (cdf_location(widened, 0.9) - median) / (cdf_location(kept, 0.9) - median)
-    assert abs(stretch - forecaster.NUMERIC_WIDEN) < 0.02, stretch  # in log terms, on the question's own axis
+    for height, factor in ((0.1, forecaster.NUMERIC_WIDEN_BELOW), (0.9, forecaster.NUMERIC_WIDEN_ABOVE)):
+        stretch = (cdf_location(widened, height) - median) / (cdf_location(kept, height) - median)
+        assert abs(stretch - factor) < 0.02, (height, stretch)  # in log terms, on the question's own axis
     from forecasting_tools import DiscreteQuestion
 
     discrete = DiscreteQuestion(question_text="How many?", tournament_slugs=["minibench"], lower_bound=1.5, upper_bound=25.5,
