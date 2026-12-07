@@ -266,6 +266,39 @@ def test_weekly_report_says_which_failures_need_nothing_done() -> None:
     assert f"failed: {url}, went in on a later try (2026-11-04 18:26 UTC)" in text
 
 
+def test_weekly_report_table_says_when_a_failed_question_went_in_later() -> None:
+    # Market Pulse 46204 failed on 5 Dec at 22:45 and went in at 22:58. Its post 46007 is reused for
+    # each period, so the next period's question (46205) failing too is a different question.
+    import tempfile
+    import weekly_report
+
+    url = "https://www.metaculus.com/questions/46007"
+
+    def log(folder, name, started, question_id, status, final=None):
+        entry = {"started_at": started, "status": status, "error": None if status == "ok" else "research refused",
+                 "final_forecast": final, "question": {"id": question_id, "post_id": 46007, "url": url, "type": "BinaryQuestion",
+                                                       "text": f"Question {question_id}", "tournaments": ["market-pulse-26q4"]}}
+        day = Path(folder) / started[:10]
+        day.mkdir(exist_ok=True)
+        (day / name).write_text(json.dumps(entry), encoding="utf-8")
+
+    saved = weekly_report.LOG_DIR, weekly_report._outcome
+    with tempfile.TemporaryDirectory() as folder:
+        log(folder, "224529.json", "2026-12-05T22:45:29+00:00", 46204, "failed")
+        log(folder, "225851.json", "2026-12-05T22:58:51+00:00", 46204, "ok", 0.4)
+        log(folder, "230000.json", "2026-12-05T23:00:00+00:00", 46205, "failed")
+        log(folder, "231000.json", "2026-12-05T23:10:00+00:00", 46205, "failed")
+        weekly_report.LOG_DIR, weekly_report._outcome = Path(folder), lambda *args: "pending"
+        try:
+            rows = weekly_report.forecasts_table(datetime(2026, 12, 5, tzinfo=timezone.utc)).splitlines()[2:]
+        finally:
+            weekly_report.LOG_DIR, weekly_report._outcome = saved
+    assert len(rows) == 3, rows
+    assert "Question 46204" in rows[0] and "FAILED, 1 attempt(s)" in rows[0] and "went in on a later try (2026-12-05 22:58 UTC)" in rows[0]
+    assert "Question 46204" in rows[1] and "40% yes | pending" in rows[1]
+    assert "Question 46205" in rows[2] and "FAILED, 2 attempt(s)" in rows[2] and "no forecast, scores 0" in rows[2]
+
+
 def test_weekly_report_reads_outcome_and_score_of_group_subquestions() -> None:
     import weekly_report
 
@@ -443,13 +476,13 @@ def test_stalled_news_call_fails_within_its_limit() -> None:
     async def empty(queries, sites=None):
         return ""
 
-    real = evidence.asknews_articles, evidence.make_search_queries, evidence.market_and_metaculus_evidence, evidence.ASKNEWS_TIMEOUT_SECONDS
-    evidence.asknews_articles, evidence.make_search_queries, evidence.market_and_metaculus_evidence = stalled, no_queries, empty
+    real = evidence.asknews_articles, evidence.make_search_queries, evidence.market_evidence, evidence.ASKNEWS_TIMEOUT_SECONDS
+    evidence.asknews_articles, evidence.make_search_queries, evidence.market_evidence = stalled, no_queries, empty
     evidence.ASKNEWS_TIMEOUT_SECONDS = 0.05
     try:
         assert asyncio.run(asyncio.wait_for(evidence.gather_evidence(None), 2)) == ("", "")
     finally:
-        evidence.asknews_articles, evidence.make_search_queries, evidence.market_and_metaculus_evidence, evidence.ASKNEWS_TIMEOUT_SECONDS = real
+        evidence.asknews_articles, evidence.make_search_queries, evidence.market_evidence, evidence.ASKNEWS_TIMEOUT_SECONDS = real
 
 
 def test_stalled_evidence_does_not_stop_the_research() -> None:
@@ -488,14 +521,11 @@ def test_each_evidence_source_records_whether_it_answered() -> None:
     def _manifold(query):
         return []
 
-    def _metaculus(query):
-        return []
-
-    names = ("asknews_articles", "make_search_queries", "_kalshi", "_polymarket", "_manifold", "_metaculus")
+    names = ("asknews_articles", "make_search_queries", "_kalshi", "_polymarket", "_manifold")
     real = {n: getattr(evidence, n) for n in names}
     real_key = os.environ.pop("ASKNEWS_API_KEY", None), os.environ.pop("ASKNEWS_CLIENT_ID", None)
     stubs = {"asknews_articles": two_articles, "make_search_queries": one_query, "_kalshi": _kalshi,
-             "_polymarket": _polymarket, "_manifold": _manifold, "_metaculus": _metaculus}
+             "_polymarket": _polymarket, "_manifold": _manifold}
     for n, f in stubs.items():
         setattr(evidence, n, f)
     try:
@@ -503,7 +533,7 @@ def test_each_evidence_source_records_whether_it_answered() -> None:
         news, markets = asyncio.run(evidence.gather_evidence(None, sources))
         assert news.count("\n") == 1 and "Kalshi" in markets
         assert sources == {"news": "ok", "news_articles": 2, "markets": {
-            "kalshi": "ok", "polymarket": "failed: ConnectionError: down", "manifold": "empty", "metaculus": "empty"}}
+            "kalshi": "ok", "polymarket": "failed: ConnectionError: down", "manifold": "empty"}}
         evidence.asknews_articles = wallet_empty
         sources = {}
         asyncio.run(evidence.gather_evidence(None, sources))
@@ -582,11 +612,12 @@ def test_weekly_report_marks_a_research_source_that_answered_nowhere() -> None:
         assert "Statistical baseline: 1 of 2" in text
         assert "Research reports: all came back on 1 of 2. 1 questions had fewer (last error: TimeoutError: research call)." in text
         assert "Web search: used on 1 of 2 questions (4 searches)." in text
-        healthy = {**dead, "news": "ok", "markets": {"kalshi": "empty"}}
+        healthy = {**dead, "news": "ok", "markets": {"kalshi": "empty", "metaculus": "empty"}}  # logs up to 7 Dec
         log(folder, "a.json", now - timedelta(days=1), healthy)
         log(folder, "b.json", now - timedelta(days=2), {**healthy, "news": "off", "web_searches": 0})
         text = weekly_report.research_sources(now - timedelta(days=7), log_dir=Path(folder))
         assert "STOPPED" not in text and "AskNews news: ok 1, off 1." in text, text
+        assert "etaculus" not in text, text
     with tempfile.TemporaryDirectory() as folder:
         assert weekly_report.research_sources(now, log_dir=Path(folder)) == "No question logs with source checks yet."
 

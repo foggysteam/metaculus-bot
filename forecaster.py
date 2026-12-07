@@ -596,7 +596,7 @@ class ClaudeForecaster(FallTemplateBot2026):
                 )
             if markets:
                 prompt += (
-                    "\n\nPrediction market and Metaculus prices already collected "
+                    "\n\nPrediction market prices already collected "
                     f"by code (use them in section 5):\n{markets}"
                 )
             try:
@@ -608,7 +608,7 @@ class ClaudeForecaster(FallTemplateBot2026):
                 raise
             if markets:
                 # Forecasters see the raw prices too, in case the summary drops them.
-                research += f"\n\n## Raw prediction market and Metaculus prices\n{markets}"
+                research += f"\n\n## Raw prediction market prices\n{markets}"
             logger.info(f"Found research for URL {question.page_url}")
             return research
 

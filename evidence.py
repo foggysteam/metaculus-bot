@@ -2,11 +2,12 @@
 Evidence gathered by code (not by the model) before research:
 - AskNews: latest news articles (1 API call per question, free tier allows 1 call per 10s).
 - Prediction markets: Kalshi, Polymarket and Manifold prices for matching markets.
-- Metaculus main site: community predictions on related questions, when the API shows them.
 
 Every source is optional and failures are swallowed (each question's log records what
-every source returned): missing evidence must never stop a forecast. Using public forecasts from other platforms and from Metaculus
-itself is explicitly allowed by the FutureEval rules.
+every source returned): missing evidence must never stop a forecast. Using public forecasts
+from other platforms is explicitly allowed by the FutureEval rules. There is no Metaculus
+lookup: the API showed this account no community predictions, so it never found anything
+(removed 7 Dec 2026).
 """
 from __future__ import annotations
 
@@ -25,10 +26,6 @@ from claude_code_llm import ClaudeCodeLlm
 logger = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = 20
-# Bot-only tournaments never show a community prediction, and one of them is
-# the question being forecast, so they are excluded from Metaculus lookups.
-_BOT_TOURNAMENT_HINTS = ("futureeval", "minibench", "bot-testing", "aib")
-
 _asknews_lock = asyncio.Lock()
 _asknews_last_call = 0.0
 
@@ -166,49 +163,18 @@ def _manifold(query: str) -> list[str]:
     return out
 
 
-def _metaculus(query: str) -> list[str]:
-    token = os.getenv("METACULUS_TOKEN")
-    if not token:
-        return []
-    r = requests.get(
-        "https://www.metaculus.com/api/posts/",
-        params={"search": query, "statuses": "open", "limit": 8},
-        headers={"Authorization": f"Token {token}"},
-        timeout=HTTP_TIMEOUT,
-    )
-    r.raise_for_status()
-    out = []
-    for post in r.json().get("results", []):
-        slugs = " ".join(
-            str(t.get("slug", "")) for t in (post.get("projects", {}).get("tournament") or [])
-        )
-        if any(h in slugs for h in _BOT_TOURNAMENT_HINTS):
-            continue
-        question = post.get("question") or {}
-        aggregations = question.get("aggregations") or {}
-        latest = (aggregations.get("recency_weighted") or {}).get("latest") or {}
-        centers = latest.get("centers")
-        if not centers:
-            continue  # without a visible community prediction the title alone adds little
-        out.append(
-            f"- Metaculus community prediction: {post.get('title')} -> {centers} "
-            f"(https://www.metaculus.com/questions/{post['id']}/)"
-        )
-    return out
-
-
 def failure(e: BaseException) -> str:
     """How a source that raised is recorded in the question's log."""
     return f"failed: {type(e).__name__}: {str(e)[:150]}"
 
 
-async def market_and_metaculus_evidence(queries: list[str], sites: dict | None = None) -> str:
-    """Matching markets and community predictions. Each site's errors are swallowed so one site
+async def market_evidence(queries: list[str], sites: dict | None = None) -> str:
+    """Matching prediction markets. Each site's errors are swallowed so one site
     cannot stop the others; if sites is given, it gets each site's result ("ok", "empty", or
     "failed: ..." when every query to it failed), so a site that has stopped answering shows."""
     lines: list[str] = []
     seen: set[str] = set()
-    for fetch in (_kalshi, _polymarket, _manifold, _metaculus):
+    for fetch in (_kalshi, _polymarket, _manifold):
         found, answered, error = 0, False, None
         for query in queries:
             try:
@@ -241,7 +207,7 @@ async def gather_evidence(question: MetaculusQuestion, sources: dict | None = No
         # The SDK has no timeout of its own and ignores one passed to it, and a stalled call
         # would hold the lock above and the research lock, stopping every other question.
         asyncio.wait_for(asknews_articles(question), ASKNEWS_TIMEOUT_SECONDS),
-        market_and_metaculus_evidence(queries, sites),
+        market_evidence(queries, sites),
         return_exceptions=True,
     )
     if sources is not None:

@@ -335,15 +335,19 @@ def resolved_since(since: datetime, now: datetime, log_dir: Path = LOG_DIR) -> s
 def forecasts_table(since: datetime) -> str:
     entries = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(LOG_DIR.glob("*/*.json"))]
     entries = [e for e in entries if datetime.fromisoformat(e["started_at"]) >= since]
-    # A question that keeps failing has one log per attempt, but is one question.
-    attempts: dict[str, int] = {}
+    # A question that keeps failing has one log per attempt, but is one question. Market Pulse
+    # reuses one post, and so one URL, for each period's question, so attempts go by question id.
+    def key(e: dict):
+        return e["question"].get("id") or e["question"]["url"]
+
+    attempts: dict = {}
     for e in entries:
         if e["status"] != "ok":
-            attempts[e["question"]["url"]] = attempts.get(e["question"]["url"], 0) + 1
+            attempts[key(e)] = attempts.get(key(e), 0) + 1
     rows, listed = [], set()
     for entry in entries:
         q = entry["question"]
-        if entry["status"] != "ok" and q["url"] in listed:
+        if entry["status"] != "ok" and key(entry) in listed:
             continue
         title = _title(q["text"])
         slugs = " ".join(q.get("tournaments", []))
@@ -351,9 +355,11 @@ def forecasts_table(since: datetime) -> str:
         answer = _answer(q["type"], entry.get("final_forecast"), q.get("unit") or "")
         outcome = None
         if entry["status"] != "ok":
-            listed.add(q["url"])
-            answer = f"FAILED, {attempts[q['url']]} attempt(s): {(entry.get('error') or '')[:60]}"
-            outcome = "no forecast, scores 0"
+            listed.add(key(entry))
+            answer = f"FAILED, {attempts[key(entry)]} attempt(s): {(entry.get('error') or '')[:60]}"
+            # A later try that went in has its own row (46204 failed on 5 Dec at 22:45, went in at 22:58).
+            later = [e["started_at"] for e in entries if key(e) == key(entry) and e["status"] == "ok" and e["started_at"] > entry["started_at"]]
+            outcome = f"went in on a later try ({min(later)[:16].replace('T', ' ')} UTC)" if later else "no forecast, scores 0"
         rows.append(f"| [{title}]({q['url']}) | {tournament} | {answer} | {outcome or _outcome(q.get('post_id'), q.get('id'), 'animal-futures' in slugs)} |")
     if not rows:
         return "No questions this week."
@@ -409,10 +415,10 @@ def research_sources(since: datetime, log_dir: Path = LOG_DIR) -> str:
         return text
 
     lines.append(line("AskNews news", [s.get("news") for s in logs], empty_answers=False))
-    sites = sorted({site for s in logs for site in (s.get("markets") or {})})
+    # Logs up to 7 Dec 2026 also have "metaculus", a lookup since removed that never found anything.
+    sites = sorted({site for s in logs for site in (s.get("markets") or {})} - {"metaculus"})
     for site in sites:
-        label = "Metaculus community predictions" if site == "metaculus" else f"{site.capitalize()} markets"
-        lines.append(line(label, [(s.get("markets") or {}).get(site) for s in logs]))
+        lines.append(line(f"{site.capitalize()} markets", [(s.get("markets") or {}).get(site) for s in logs]))
     failed = [s["evidence"] for s in logs if s.get("evidence")]
     if failed:
         lines.append(f"  - Evidence collection failed or timed out on {len(failed)} questions (last: {failed[-1][len('failed: '):][:120]}).")
