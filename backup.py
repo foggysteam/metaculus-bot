@@ -122,9 +122,14 @@ def reason_to_run(now: datetime) -> str | None:
 
 
 def git(*args: str) -> bool:
-    result = subprocess.run(
-        ["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=120, creationflags=NO_WINDOW
-    )
+    """True if the git command worked. A hang or a missing git counts as failed, never raises: the
+    backup runs exactly when GitHub may be unreachable, and the pass must go ahead without it."""
+    try:
+        result = subprocess.run(
+            ["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
     return result.returncode == 0
 
 

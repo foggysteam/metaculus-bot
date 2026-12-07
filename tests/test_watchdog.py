@@ -180,6 +180,34 @@ def test_pc_backup_forecasts_only_when_github_is_not_covering_the_questions() ->
     assert backup_reason([run("in_progress")], [("alert", url, {})]) is None
 
 
+def test_pc_backup_still_forecasts_when_git_hangs() -> None:
+    """7 Dec: GitHub was unreachable, git pull timed out, and the timeout crashed the backup
+    before its pass. A hung or failing git must only be logged."""
+    import subprocess
+
+    import backup
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "git":
+            raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+        return subprocess.CompletedProcess(command, 0)
+
+    saved = backup.subprocess.run, backup.log, backup.PRIVATE
+    lines = []
+    backup.subprocess.run, backup.log = fake_run, lines.append
+    try:
+        assert backup.git("pull", "-q", "--ff-only") is False
+        backup.run_pass()
+    finally:
+        backup.subprocess.run, backup.log, backup.PRIVATE = saved
+    assert any("run_bot.py" in c for c in calls)  # the pass itself still ran
+    assert "Could not update the code, running the pass on what is here" in lines
+    assert any(line.startswith("Pass finished") for line in lines)
+
+
 def test_pc_backup_passes_only_the_max_plan_token_to_the_cli() -> None:
     import os
 
