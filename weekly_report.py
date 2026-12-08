@@ -324,7 +324,12 @@ def resolved_since(since: datetime, now: datetime, log_dir: Path = LOG_DIR) -> s
         )
     summary += (
         ".\nPeer score compares us with the other forecasters, not with the outcome: being on the right side "
-        "still loses points if they were more confident. \"Others\" is the average other forecaster's answer "
+        "still loses points if they were more confident. It is the spot peer score (our forecast against "
+        "theirs at the question's scoring time, usually when forecasting closed), which these tournaments "
+        "rank by; Animal Futures ranks by the "
+        "time-averaged one, so its rows show that. The chart on the bot's Metaculus profile shows the "
+        "time-averaged score for every question, so it can differ, even in sign. "
+        "\"Others\" is the average other forecaster's answer "
         "at close, worked out from our peer score (for numeric questions, their weight on the result "
         "compared with ours)"
     )
