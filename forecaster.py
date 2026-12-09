@@ -309,6 +309,20 @@ BINARY_FRAMINGS = (
     "Give your probability only after weighing that case.",
 )
 
+# The same idea for numeric and discrete forecasts (backtest only; off live).
+NUMERIC_FRAMINGS = (
+    "Approach for this forecast: outside view. Set the middle and the width from the record first: "
+    "how much this quantity has moved over past periods of the same length. Stay close to that unless "
+    "the research gives specific, strong evidence that this period differs.",
+    "Approach for this forecast: trend. Work from where the quantity stands now and how it is moving: "
+    "the latest value, its recent direction and speed, and anything scheduled before the resolution "
+    "date that will move it. Project that forward, then check the width against historical variation.",
+    "Approach for this forecast: devil's advocate. Note where your distribution is centred, then make "
+    "the strongest case that the outcome lands well away from it, in either direction, including ways "
+    "the resolution source could report something a quick reading misses. Set your percentiles only "
+    "after weighing that case.",
+)
+
 
 class ClaudeForecaster(FallTemplateBot2026):
     # Research runs two questions at a time, so one stalled call cannot hold up every other
@@ -328,6 +342,7 @@ class ClaudeForecaster(FallTemplateBot2026):
     research_note: str = ""
     # When set, each forecast on a question gets the next of these, in turn. Off live.
     binary_framings: tuple[str, ...] = ()
+    numeric_framings: tuple[str, ...] = ()
 
     def __init__(self, *args, log_dir: Path = LOG_DIR, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -641,13 +656,16 @@ class ClaudeForecaster(FallTemplateBot2026):
             """
         )
 
-    def _next_binary_framing(self, question: MetaculusQuestion) -> str:
-        if not self.binary_framings:
+    def _next_framing(self, question: MetaculusQuestion, framings: tuple[str, ...]) -> str:
+        if not framings:
             return ""
         key = self._question_key(question)
         turn = self._framing_turn.get(key, 0)
         self._framing_turn[key] = turn + 1
-        return "\n" + self.binary_framings[turn % len(self.binary_framings)] + "\n"
+        return "\n" + framings[turn % len(framings)] + "\n"
+
+    def _next_binary_framing(self, question: MetaculusQuestion) -> str:
+        return self._next_framing(question, self.binary_framings)
 
     async def _run_forecast_on_binary(
         self, question: BinaryQuestion, research: str
@@ -775,7 +793,7 @@ class ClaudeForecaster(FallTemplateBot2026):
             (e) Historical variation: how much this quantity typically moves over a period of this length.
             (f) The expectations of experts and markets.
             (g) A brief description of an unexpected scenario that results in a low outcome, and one that results in a high outcome.
-
+            {self._next_framing(question, self.numeric_framings)}
             {self._get_conditional_disclaimer_if_necessary(question)}
             You remind yourself that good forecasters are humble and set wide 90/10 confidence intervals to account for unknown unknowns, but anchor the middle of the distribution on the latest known value and trend.
             If the research includes a statistical baseline computed by code, or market prices on the same quantity and date, start your percentiles from them and adjust only for specific news or events, checking that they measure exactly what the resolution criteria measure.

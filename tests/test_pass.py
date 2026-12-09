@@ -949,6 +949,27 @@ def test_binary_framings_are_off_live_and_rotate_per_question_when_on() -> None:
     assert "outside view" in bot._next_binary_framing(b)  # each question starts from the first
 
 
+def test_numeric_framings_are_off_live_and_give_each_forecast_its_own_approach_when_on() -> None:
+    bot = forecaster.ClaudeForecaster(llms=forecaster.build_llms(), publish_reports_to_metaculus=False)
+    prompts = []
+
+    async def capture(question, prompt):
+        prompts.append(prompt)
+
+    bot._numeric_prompt_to_forecast = capture
+    question = numeric_question()
+    asyncio.run(bot._run_forecast_on_numeric(question, "research"))
+    assert "Approach for this forecast" not in prompts[0]  # live: the prompt is unchanged
+    bot.numeric_framings = forecaster.NUMERIC_FRAMINGS
+
+    async def three():  # as the backtest asks: all at once, each takes the next approach in turn
+        await asyncio.gather(*[bot._run_forecast_on_numeric(question, "research") for _ in range(3)])
+
+    asyncio.run(three())
+    assert ["outside view" in prompts[1], "trend" in prompts[2], "devil's advocate" in prompts[3]] == [True, True, True]
+    assert all(p.count("Approach for this forecast") == 1 for p in prompts[1:])
+
+
 def test_weekly_report_judges_the_half_by_place_not_by_metaculus_rank() -> None:
     """Metaculus's rank counts tied scores once, so it runs well short of the number of forecasters
     (Main on 13 Nov 2026: rank 212 with 263 ahead of us out of 490, bottom half)."""
