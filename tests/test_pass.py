@@ -807,6 +807,24 @@ def test_multiple_choice_forecasts_are_sharpened_in_futureeval_and_minibench_onl
     assert not forecaster.sharpens(numeric_question("fall-futureeval-2026"))
 
 
+def test_yes_no_forecasts_are_left_as_they_are_in_futureeval_and_minibench_only() -> None:
+    from forecasting_tools import BinaryQuestion
+
+    from calibration import BINARY_SHRINK, CLIP, shrink_binary
+
+    def submitted(slug: str, members: list[float]) -> float:
+        question = BinaryQuestion(question_text="Will it?", tournament_slugs=[slug])
+        bot = object.__new__(forecaster.ClaudeForecaster)
+        return asyncio.run(bot._aggregate_predictions(members, question))
+
+    assert forecaster.TUNED_BINARY_SHRINK == 1 and BINARY_SHRINK < 1
+    for slug in ("fall-futureeval-2026", "minibench", "spring-futureeval-2027"):
+        assert abs(submitted(slug, [0.85, 0.9, 0.95]) - 0.9) < 1e-9  # the median, unchanged
+        assert submitted(slug, [0.996, 0.997, 0.999]) == CLIP[1] and submitted(slug, [0.001, 0.002, 0.004]) == CLIP[0]
+    for slug in ("animal-futures", "market-pulse-26q4"):
+        assert submitted(slug, [0.85, 0.9, 0.95]) == shrink_binary(0.9, BINARY_SHRINK) < 0.86  # still pulled towards 50%
+
+
 def both_reports_bot(research_for, seen: list):
     """A bot whose research and forecasts are stubs, to test how the two reports are shared."""
     bot = object.__new__(forecaster.ClaudeForecaster)

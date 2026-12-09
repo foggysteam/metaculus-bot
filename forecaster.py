@@ -34,7 +34,7 @@ from forecasting_tools import (
 )
 from forecasting_tools.data_models.forecast_report import ForecastReport, ResearchWithPredictions
 
-from calibration import floor_options, sharpen_options, shrink_binary
+from calibration import BINARY_SHRINK, floor_options, sharpen_options, shrink_binary
 from claude_code_llm import USAGE_LEDGER, ClaudeCodeLlm, as_of_date, current_question_id
 from evidence import failure, gather_evidence
 from numeric_baseline import statistical_baseline
@@ -44,15 +44,17 @@ from market_pulse import spot_time
 logger = logging.getLogger(__name__)
 
 # Bump on every change that can alter forecasts, so results can be traced to a version.
-BOT_VERSION = "2026-12-09.1"  # 9 Dec: multiple-choice forecasts sharpened by power 1.5 (FutureEval and MiniBench)
+BOT_VERSION = "2026-12-09.2"  # 9 Dec: yes/no forecasts no longer pulled towards 50%, multiple choice sharpened by power 1.5 (FutureEval and MiniBench)
 
 # On questions whose tournament slug contains one of TUNED_TOURNAMENTS (where these were tested), final
 # numeric and discrete forecasts are stretched away from their median by these factors, below and above
-# it (see widen_distribution), and final multiple-choice forecasts have every option's probability
-# raised to MC_SHARPEN and renormalised before the floor (calibration.sharpen_options).
+# it (see widen_distribution), final multiple-choice forecasts have every option's probability
+# raised to MC_SHARPEN and renormalised before the floor (calibration.sharpen_options), and yes/no
+# forecasts get TUNED_BINARY_SHRINK in place of calibration.BINARY_SHRINK (1 leaves them as they are).
 NUMERIC_WIDEN_BELOW = 1.0
 NUMERIC_WIDEN_ABOVE = 1.2
 MC_SHARPEN = 1.5
+TUNED_BINARY_SHRINK = 1.0
 TUNED_TOURNAMENTS = ("futureeval", "minibench")
 
 LOG_DIR = Path(__file__).parent / "private" / "forecast_logs"  # the private repo, cloned into private/
@@ -391,7 +393,7 @@ class ClaudeForecaster(FallTemplateBot2026):
             predictions = usable_option_lists(predictions, question.options)
         aggregate = await super()._aggregate_predictions(predictions, question)
         if isinstance(question, BinaryQuestion):
-            return shrink_binary(aggregate)  # see calibration.py
+            return shrink_binary(aggregate, TUNED_BINARY_SHRINK if _tuned(question) else BINARY_SHRINK)  # see calibration.py
         if isinstance(question, MultipleChoiceQuestion):
             if sharpens(question):
                 aggregate = sharpen_options(aggregate, MC_SHARPEN)

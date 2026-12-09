@@ -1,6 +1,7 @@
 """
 Post-processing of the final aggregated forecast: binary forecasts are pulled towards 50% in
-log-odds by BINARY_SHRINK and kept within CLIP; multiple-choice options can be sharpened
+log-odds by BINARY_SHRINK (forecaster.py sets another factor for the tournaments it was re-tested on)
+and kept within CLIP; multiple-choice options can be sharpened
 (sharpen_options) and get a floor.
 """
 from __future__ import annotations
