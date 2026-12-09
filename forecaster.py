@@ -34,7 +34,7 @@ from forecasting_tools import (
 )
 from forecasting_tools.data_models.forecast_report import ForecastReport, ResearchWithPredictions
 
-from calibration import floor_options, shrink_binary
+from calibration import floor_options, sharpen_options, shrink_binary
 from claude_code_llm import USAGE_LEDGER, ClaudeCodeLlm, as_of_date, current_question_id
 from evidence import failure, gather_evidence
 from numeric_baseline import statistical_baseline
@@ -44,13 +44,16 @@ from market_pulse import spot_time
 logger = logging.getLogger(__name__)
 
 # Bump on every change that can alter forecasts, so results can be traced to a version.
-BOT_VERSION = "2026-12-06.1"  # 6 Dec: numeric and discrete forecasts widened above the median only, by 1.2 (FutureEval and MiniBench)
+BOT_VERSION = "2026-12-09.1"  # 9 Dec: multiple-choice forecasts sharpened by power 1.5 (FutureEval and MiniBench)
 
-# Final numeric and discrete forecasts are stretched away from their median by these factors, below
-# and above it (see widen_distribution), on questions whose tournament slug contains one of these.
+# On questions whose tournament slug contains one of TUNED_TOURNAMENTS (where these were tested), final
+# numeric and discrete forecasts are stretched away from their median by these factors, below and above
+# it (see widen_distribution), and final multiple-choice forecasts have every option's probability
+# raised to MC_SHARPEN and renormalised before the floor (calibration.sharpen_options).
 NUMERIC_WIDEN_BELOW = 1.0
 NUMERIC_WIDEN_ABOVE = 1.2
-WIDEN_TOURNAMENTS = ("futureeval", "minibench")
+MC_SHARPEN = 1.5
+TUNED_TOURNAMENTS = ("futureeval", "minibench")
 
 LOG_DIR = Path(__file__).parent / "private" / "forecast_logs"  # the private repo, cloned into private/
 # Dry runs and bot-testing-area runs go here so they never mix with real forecasts.
@@ -270,11 +273,18 @@ def widen_distribution(distribution: NumericDistribution, below: float, above: f
     return type(distribution)(**fields, declared_percentiles=points, strict_validation=False)
 
 
+def _tuned(question: MetaculusQuestion) -> bool:
+    return any(hint in slug for slug in (question.tournament_slugs or []) for hint in TUNED_TOURNAMENTS)
+
+
 def widens(question: MetaculusQuestion) -> bool:
     """Numeric and discrete questions in the tournaments the widening was tested on."""
-    return isinstance(question, NumericQuestion) and any(
-        hint in slug for slug in (question.tournament_slugs or []) for hint in WIDEN_TOURNAMENTS
-    )
+    return isinstance(question, NumericQuestion) and _tuned(question)
+
+
+def sharpens(question: MetaculusQuestion) -> bool:
+    """Multiple-choice questions in the tournaments the sharpening was tested on."""
+    return isinstance(question, MultipleChoiceQuestion) and _tuned(question)
 
 
 def combine_research_reports(first: str, second: str) -> str:
@@ -383,6 +393,8 @@ class ClaudeForecaster(FallTemplateBot2026):
         if isinstance(question, BinaryQuestion):
             return shrink_binary(aggregate)  # see calibration.py
         if isinstance(question, MultipleChoiceQuestion):
+            if sharpens(question):
+                aggregate = sharpen_options(aggregate, MC_SHARPEN)
             return restore_option_names(floor_options(aggregate), question.options)
         if isinstance(aggregate, NumericDistribution) and widens(question):
             return widen_distribution(aggregate, NUMERIC_WIDEN_BELOW, NUMERIC_WIDEN_ABOVE)

@@ -775,6 +775,38 @@ def test_only_futureeval_and_minibench_numeric_questions_are_widened() -> None:
     assert not forecaster.widens(BinaryQuestion(question_text="Will it?", tournament_slugs=["fall-futureeval-2026"]))
 
 
+def test_multiple_choice_forecasts_are_sharpened_in_futureeval_and_minibench_only() -> None:
+    from forecasting_tools import MultipleChoiceQuestion
+
+    from calibration import sharpen_options, sharpen_probs
+
+    p = [0.5, 0.3, 0.15, 0.05]
+    q = sharpen_probs(p, 1.5)
+    assert abs(sum(q) - 1) < 1e-9 and q[0] > p[0] and q[-1] < p[-1]  # weight moves to the likelier options
+    assert abs(q[0] / q[1] - (p[0] / p[1]) ** 1.5) < 1e-9  # odds between any two options go to the power
+    assert sharpen_probs(p, 1) == p and sharpen_probs([0.25] * 4, 1.5) == [0.25] * 4  # equal odds stay equal
+    member = options_list(("rounds 1-3", 0.55), ("Decision", 0.4), ("Draw", 0.05))
+    assert sharpen_options(member, 1) is member
+
+    def submitted(slug: str) -> dict:
+        question = MultipleChoiceQuestion(question_text="Who wins?", options=["rounds 1–3", "Decision", "Draw"], tournament_slugs=[slug])
+        bot = object.__new__(forecaster.ClaudeForecaster)
+        result = asyncio.run(bot._aggregate_predictions([member, member], question))
+        return {o.option_name: o.probability for o in result.predicted_options}
+
+    for slug in ("fall-futureeval-2026", "minibench", "spring-futureeval-2027"):
+        sharpened = submitted(slug)
+        assert list(sharpened) == ["rounds 1–3", "Decision", "Draw"]  # the question's own option names
+        expected = sharpen_probs([0.55, 0.4, 0.05], forecaster.MC_SHARPEN)
+        assert all(abs(sharpened[n] - max(e, 0.01) / sum(max(x, 0.01) for x in expected)) < 0.002 for n, e in zip(sharpened, expected)), sharpened
+        assert sharpened["rounds 1–3"] > 0.6 and min(sharpened.values()) >= 0.0099  # the 1% floor still holds
+    for slug in ("market-pulse-26q4", "animal-futures"):
+        kept = submitted(slug)
+        assert abs(kept["rounds 1–3"] - 0.55) < 1e-6 and abs(kept["Draw"] - 0.05) < 1e-6, (slug, kept)
+    assert forecaster.MC_SHARPEN > 1
+    assert not forecaster.sharpens(numeric_question("fall-futureeval-2026"))
+
+
 def both_reports_bot(research_for, seen: list):
     """A bot whose research and forecasts are stubs, to test how the two reports are shared."""
     bot = object.__new__(forecaster.ClaudeForecaster)

@@ -1,6 +1,7 @@
 """
 Post-processing of the final aggregated forecast: binary forecasts are pulled towards 50% in
-log-odds by BINARY_SHRINK and kept within CLIP; multiple-choice options get a floor.
+log-odds by BINARY_SHRINK and kept within CLIP; multiple-choice options can be sharpened
+(sharpen_options) and get a floor.
 """
 from __future__ import annotations
 
@@ -33,16 +34,32 @@ def floor_probs(probs: list[float], floor: float = MC_FLOOR) -> list[float] | No
     return [floor if is_low else p * spare / rest for p, is_low in zip(probs, low)]
 
 
-def floor_options(prediction, floor: float = MC_FLOOR):
-    """Raise every option of a PredictedOptionList to at least floor (see floor_probs)."""
+def sharpen_probs(probs: list[float], power: float) -> list[float]:
+    """Raise every probability to power and renormalise: above 1 moves weight to the likelier options."""
+    raised = [p**power for p in probs]
+    total = sum(raised)
+    return [p / total for p in raised]
+
+
+def _with_probs(prediction, probs: list[float]):
     from forecasting_tools import PredictedOption, PredictedOptionList  # kept local so the backtest scorer stays light
 
-    new = floor_probs([o.probability for o in prediction.predicted_options], floor)
-    if new is None:
-        return prediction
     return PredictedOptionList(
         predicted_options=[
             PredictedOption(option_name=o.option_name, probability=p)
-            for o, p in zip(prediction.predicted_options, new)
+            for o, p in zip(prediction.predicted_options, probs)
         ]
     )
+
+
+def sharpen_options(prediction, power: float):
+    """sharpen_probs on a PredictedOptionList; the same list when power is 1."""
+    if power == 1:
+        return prediction
+    return _with_probs(prediction, sharpen_probs([o.probability for o in prediction.predicted_options], power))
+
+
+def floor_options(prediction, floor: float = MC_FLOOR):
+    """Raise every option of a PredictedOptionList to at least floor (see floor_probs)."""
+    new = floor_probs([o.probability for o in prediction.predicted_options], floor)
+    return prediction if new is None else _with_probs(prediction, new)
