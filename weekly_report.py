@@ -262,6 +262,13 @@ def _title(text: str, limit: int = 90) -> str:
     return text[: limit - 3 - len(tail)] + "..." + tail
 
 
+def _entered(question: dict) -> str:
+    """When Metaculus entered the result. actual_resolve_time is when the outcome happened and can be
+    days earlier (the 30 Nov MiniBench round's results went in on 13 Dec, many dated 10 to 12 Dec), so
+    a window on it misses a batch entered late."""
+    return question.get("resolution_set_time") or question.get("actual_resolve_time") or ""
+
+
 def resolved_since(since: datetime, now: datetime, log_dir: Path = LOG_DIR, quick: bool = False) -> str:
     """Every question of ours that resolved in the window, with the outcome and our peer score.
     A question forecast weeks ago can resolve this week, so this reads all the logs, not just
@@ -299,7 +306,7 @@ def resolved_since(since: datetime, now: datetime, log_dir: Path = LOG_DIR, quic
         except Exception:  # noqa: BLE001 - the scheduled dates still cover most questions
             continue
         for post in listed:
-            resolved_at = post.get("actual_resolve_time")  # None on a group post
+            resolved_at = _entered(post["question"]) if post.get("question") else None  # None on a group post
             if post["id"] in by_post and (resolved_at is None or resolved_at >= since.isoformat()):
                 candidates.add(post["id"])
     rows, scores = [], []
@@ -311,7 +318,7 @@ def resolved_since(since: datetime, now: datetime, log_dir: Path = LOG_DIR, quic
         for entry in by_post[post_id]:
             q = entry["question"]
             question = _find_question(post, q["id"])
-            resolved_at = question.get("actual_resolve_time") or ""
+            resolved_at = _entered(question)
             if question.get("resolution") in (None, "") or resolved_at < since.isoformat():
                 continue
             slugs = " ".join(q.get("tournaments", []))

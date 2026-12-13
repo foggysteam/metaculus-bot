@@ -399,6 +399,30 @@ def test_quick_resolved_check_reads_only_listed_questions_and_market_pulse_by_du
     assert text.startswith("2 resolved; 2 scored, peer scores add up to +64.3"), text
 
 
+def test_resolved_questions_count_from_when_the_result_went_in_not_the_outcome_date() -> None:
+    """The 30 Nov 2026 MiniBench round: outcomes dated 10 to 12 Dec, results entered on 13 Dec."""
+    import tempfile
+    import weekly_report
+
+    now = datetime(2026, 12, 13, 13, 0, tzinfo=timezone.utc)
+    late = {**resolved_question(46900, "4.75", "2026-12-12T00:01:00Z", spot=-22.4), "resolution_set_time": "2026-12-13T11:29:17.832426Z"}
+    posts = {46900: {"id": 46900, "question": late}}
+    real = weekly_report._post, weekly_report._metaculus, weekly_report.time.sleep
+    weekly_report._post = posts.get
+    weekly_report._metaculus = lambda path, **params: {"results": [{"id": 46900, "actual_resolve_time": "2026-12-12T00:01:00Z", "question": late}] if "forecaster_id" in params else []}
+    weekly_report.time.sleep = lambda seconds: None
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            weekly_log(folder, 46900, 46900, "minibench", "2026-12-12 04:59 UTC")
+            for quick in (True, False):
+                text = weekly_report.resolved_since(datetime(2026, 12, 12, 0, 14, tzinfo=timezone.utc), now, log_dir=folder, quick=quick)
+                assert text.startswith("1 resolved; 1 scored, peer scores add up to -22.4"), (quick, text)
+                assert "| 2026-12-13 |" in text, text
+    finally:
+        weekly_report._post, weekly_report._metaculus, weekly_report.time.sleep = real
+
+
 def forecast_question(post: int, age_minutes: float = 30, forecasts: int = 1, forecast: bool = True):
     last = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
     return SimpleNamespace(
