@@ -370,6 +370,35 @@ def test_weekly_report_lists_what_resolved_this_week_however_long_ago_it_was_for
     assert "| KCAP2.0 answer | Others | Outcome |" in text and "x our weight on the result" in text, text
 
 
+def test_quick_resolved_check_reads_only_listed_questions_and_market_pulse_by_due_date() -> None:
+    import tempfile
+    import weekly_report
+
+    now = datetime(2026, 11, 9, 21, 0, tzinfo=timezone.utc)
+    posts = {
+        45995: {"id": 45995, "group_of_questions": {"questions": [resolved_question(46179, "1.46", "2026-11-04T14:17:00Z", spot=49.5)]}},
+        46228: {"id": 46228, "question": resolved_question(46457, "56.5", "2026-11-04T11:39:00Z", spot=14.8)},
+        46300: {"id": 46300, "question": resolved_question(46500, None, None)},  # due, not resolved yet
+    }
+    read = []
+    real = weekly_report._post, weekly_report._metaculus, weekly_report.time.sleep
+    weekly_report._post = lambda post_id: read.append(post_id) or posts.get(post_id)
+    # Only the list of posts the bot forecast has it (MiniBench rounds are not under "minibench").
+    weekly_report._metaculus = lambda path, **params: {"results": [{"id": 46228, "actual_resolve_time": "2026-11-04T11:39:00Z"}] if "forecaster_id" in params else []}
+    weekly_report.time.sleep = lambda seconds: None
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            weekly_log(folder, 46179, 45995, "market-pulse-26q4", "2026-11-04 00:00 UTC")
+            weekly_log(folder, 46457, 46228, "fall-futureeval-2026", "2026-11-04 00:00 UTC")
+            weekly_log(folder, 46500, 46300, "minibench", "2026-11-08 00:00 UTC")
+            text = weekly_report.resolved_since(now - timedelta(days=7), now, log_dir=folder, quick=True)
+    finally:
+        weekly_report._post, weekly_report._metaculus, weekly_report.time.sleep = real
+    assert sorted(read) == [45995, 46228], read  # the due MiniBench question is not read: not listed as resolved
+    assert text.startswith("2 resolved; 2 scored, peer scores add up to +64.3"), text
+
+
 def forecast_question(post: int, age_minutes: float = 30, forecasts: int = 1, forecast: bool = True):
     last = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
     return SimpleNamespace(

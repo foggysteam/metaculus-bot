@@ -32,6 +32,7 @@ from animal_futures import ANIMAL_FUTURES_PROJECT  # noqa: E402
 from market_pulse import ENTERED, MARKET_PULSE_ID, MARKET_PULSE_PROJECT  # noqa: E402
 
 BOT_USERNAME = "KCAP2.0"
+BOT_ID = 311181  # its Metaculus user id
 MAIN_PROJECT = 33121  # Fall 2026 FutureEval
 MINIBENCH_SERIES = 33135
 ENTERED_PROJECTS = {MAIN_PROJECT, MINIBENCH_SERIES, MARKET_PULSE_PROJECT, ANIMAL_FUTURES_PROJECT}
@@ -261,11 +262,14 @@ def _title(text: str, limit: int = 90) -> str:
     return text[: limit - 3 - len(tail)] + "..." + tail
 
 
-def resolved_since(since: datetime, now: datetime, log_dir: Path = LOG_DIR) -> str:
+def resolved_since(since: datetime, now: datetime, log_dir: Path = LOG_DIR, quick: bool = False) -> str:
     """Every question of ours that resolved in the window, with the outcome and our peer score.
     A question forecast weeks ago can resolve this week, so this reads all the logs, not just
     this week's: those due to resolve in the window (or up to LATE_RESOLUTION before it), plus
-    any each tournament lists as resolved, for questions that resolve early."""
+    any each tournament lists as resolved, for questions that resolve early.
+    quick: read FutureEval and MiniBench questions only when their tournament lists them as resolved
+    since then (a few requests, not one per question due in the last month); Market Pulse and Animal
+    Futures are still read by due date, since their group posts resolve one part at a time."""
     latest: dict[int, dict] = {}
     for path in sorted(log_dir.glob("*/*.json")):
         entry = json.loads(path.read_text(encoding="utf-8"))
@@ -276,14 +280,21 @@ def resolved_since(since: datetime, now: datetime, log_dir: Path = LOG_DIR) -> s
         by_post.setdefault(entry["question"]["post_id"], []).append(entry)
     candidates = set()
     for post_id, entries in by_post.items():
+        slugs = " ".join(s for e in entries for s in e["question"].get("tournaments", []))
+        if quick and "market-pulse" not in slugs and "animal-futures" not in slugs:
+            continue
         due = [_log_time(e["question"].get("scheduled_resolution_time")) for e in entries]
         if any(t and since - LATE_RESOLUTION <= t <= now for t in due):
             candidates.add(post_id)
-    for tournament in (MAIN_PROJECT, "minibench", MARKET_PULSE_PROJECT, ANIMAL_FUTURES_PROJECT):
+    # MiniBench rounds are question series, which the "minibench" listing does not cover, so also
+    # list the posts the bot forecast, in any project.
+    listings = [{"tournaments": t} for t in (MAIN_PROJECT, "minibench", MARKET_PULSE_PROJECT, ANIMAL_FUTURES_PROJECT)]
+    listings.append({"forecaster_id": BOT_ID})
+    for listing in listings:
         time.sleep(3)
         try:
             listed = _metaculus(
-                "posts/", tournaments=tournament, statuses="resolved", order_by="-actual_resolve_time", limit=100
+                "posts/", **listing, statuses="resolved", order_by="-actual_resolve_time", limit=100
             )["results"]
         except Exception:  # noqa: BLE001 - the scheduled dates still cover most questions
             continue
