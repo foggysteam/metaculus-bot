@@ -66,7 +66,8 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          uv run python run_bot.py --mode question --url https://www.metaculus.com/questions/43327/ > canary.log 2>&1 || { grep -E " - (ERROR|CRITICAL) - " canary.log | cut -c1-200; exit 1; }
+          url=$(uv run python canary_question.py)
+          uv run python run_bot.py --mode question --url "$url" > canary.log 2>&1 || { grep -E " - (ERROR|CRITICAL) - " canary.log | cut -c1-200; exit 1; }
       - name: Open an issue if anything is wrong
         # failure() is for a failed setup, which would otherwise be silent. A crash in the coverage
         # check counts too, since it could then be hiding a miss.
