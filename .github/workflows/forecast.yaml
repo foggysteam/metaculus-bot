@@ -163,7 +163,7 @@ jobs:
               fi
             fi
             # A weaker model still forecasts, but this usually means the plan's usage limit was hit.
-            if [ "$fallback_alerted" = "false" ] && [ "$DRY_RUN" != "true" ] && grep -q "Giving up on opus" pass.log; then
+            if [ "$fallback_alerted" = "false" ] && [ "$DRY_RUN" != "true" ] && grep -q "Giving up on claude-opus" pass.log; then
               fallback_alerted=true
               echo "Claude Opus failed on a forecast call, so it fell back to Sonnet. This usually means the Max plan's usage limit was hit, and interactive sessions share that limit. If Sonnet runs out too, questions are missed until the limit resets. Run: $run_url" > alert.md
               alert "Forecast run falling back from Opus $(date -u +%Y-%m-%d)" alert.md

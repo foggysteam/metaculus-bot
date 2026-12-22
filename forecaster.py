@@ -44,7 +44,12 @@ from market_pulse import spot_time
 logger = logging.getLogger(__name__)
 
 # Bump on every change that can alter forecasts, so results can be traced to a version.
-BOT_VERSION = "2026-12-09.2"  # 9 Dec: yes/no forecasts no longer pulled towards 50%, multiple choice sharpened by power 1.5 (FutureEval and MiniBench)
+BOT_VERSION = "2026-12-22.1"  # 22 Dec: research and forecasts by Opus 5.6 instead of Opus 5.5
+
+# The model that researches and forecasts. Named in full, since the "opus" alias moves to a new model
+# whenever .claude-code-version is raised, and a new model is tested before it goes live. Opus 5.6
+# scored +3.8 a question over Opus 5.5 on 75 of our resolved questions (22 Dec, forecasts only).
+MAIN_MODEL = "claude-opus-5-6"
 
 # On questions whose tournament slug contains one of TUNED_TOURNAMENTS (where these were tested), final
 # numeric and discrete forecasts are stretched away from their median by these factors, below and above
@@ -104,7 +109,7 @@ def build_llms(raw_data: bool = False) -> dict:
     # 97, parser 43), so a stalled call fails while the 3-hour question can still be saved.
     return {
         "default": ClaudeCodeLlm(
-            model="opus",
+            model=MAIN_MODEL,
             effort="high",
             purpose="forecast",
             system_prompt=FORECAST_SYSTEM_PROMPT,
@@ -112,7 +117,7 @@ def build_llms(raw_data: bool = False) -> dict:
             timeout=240,
         ),
         "researcher": ClaudeCodeLlm(
-            model="opus",
+            model=MAIN_MODEL,
             effort="medium",
             tools="WebSearch,WebFetch",
             purpose="research",

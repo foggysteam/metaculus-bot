@@ -225,7 +225,7 @@ def test_model_swap_backtest_uses_only_the_new_model() -> None:
     bot.use_forecast_model("claude-fable-5-2")
     llm = bot.get_llm("default", "llm")
     assert (llm.cli_model, llm.fallback_models) == ("claude-fable-5-2", ())
-    assert bot.get_llm("researcher", "llm").cli_model == "opus"  # research is reused, not redone
+    assert bot.get_llm("researcher", "llm").cli_model == forecaster.MAIN_MODEL  # research is reused, not redone
     # No Fable on the Max plan, only on an API key.
     saved = os.environ.pop("ANTHROPIC_API_KEY", None)
     try:
