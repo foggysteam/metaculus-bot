@@ -44,7 +44,7 @@ from market_pulse import spot_time
 logger = logging.getLogger(__name__)
 
 # Bump on every change that can alter forecasts, so results can be traced to a version.
-BOT_VERSION = "2026-12-22.1"  # 22 Dec: research and forecasts by Opus 5.6 instead of Opus 5.5
+BOT_VERSION = "2026-12-24.1"  # 24 Dec: multiple choice sharpened by power 1.3 instead of 1.5 (FutureEval and MiniBench)
 
 # The model that researches and forecasts. Named in full, since the "opus" alias moves to a new model
 # whenever .claude-code-version is raised, and a new model is tested before it goes live. Opus 5.6
@@ -58,7 +58,7 @@ MAIN_MODEL = "claude-opus-5-6"
 # forecasts get TUNED_BINARY_SHRINK in place of calibration.BINARY_SHRINK (1 leaves them as they are).
 NUMERIC_WIDEN_BELOW = 1.0
 NUMERIC_WIDEN_ABOVE = 1.2
-MC_SHARPEN = 1.5
+MC_SHARPEN = 1.3
 TUNED_BINARY_SHRINK = 1.0
 TUNED_TOURNAMENTS = ("futureeval", "minibench")
 

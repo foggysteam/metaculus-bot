@@ -852,7 +852,7 @@ def test_multiple_choice_forecasts_are_sharpened_in_futureeval_and_minibench_onl
         assert list(sharpened) == ["rounds 1–3", "Decision", "Draw"]  # the question's own option names
         expected = sharpen_probs([0.55, 0.4, 0.05], forecaster.MC_SHARPEN)
         assert all(abs(sharpened[n] - max(e, 0.01) / sum(max(x, 0.01) for x in expected)) < 0.002 for n, e in zip(sharpened, expected)), sharpened
-        assert sharpened["rounds 1–3"] > 0.6 and min(sharpened.values()) >= 0.0099  # the 1% floor still holds
+        assert sharpened["rounds 1–3"] > 0.56 and min(sharpened.values()) >= 0.0099  # the 1% floor still holds
     for slug in ("market-pulse-26q4", "animal-futures"):
         kept = submitted(slug)
         assert abs(kept["rounds 1–3"] - 0.55) < 1e-6 and abs(kept["Draw"] - 0.05) < 1e-6, (slug, kept)
