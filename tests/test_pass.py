@@ -164,6 +164,18 @@ def test_health_check_reports_animal_futures_gaps() -> None:
     assert missing == []
 
 
+def test_coverage_check_reads_past_the_first_100_questions() -> None:
+    import check_coverage
+
+    client = check_coverage.MetaculusClient(token="test")
+    rows = [question(f"q{i}", None) for i in range(226)]
+    for i, q in enumerate(rows):
+        q.id_of_question = i
+    client._grab_filtered_questions_with_offset = lambda api_filter, offset=0: (rows[offset:offset + 100], offset < len(rows))
+    found = asyncio.run(check_coverage.all_matching(client, check_coverage.ApiFilter()))
+    assert [q.name for q in found] == [q.name for q in rows], len(found)
+
+
 def test_a_question_cancelled_before_its_spot_time_is_not_a_miss() -> None:
     # Market Pulse post 46006: duplicate Nvidia subquestion 46198, annulled 8 Oct, kept a 25 Nov 11:00 spot time.
     import check_coverage

@@ -32,7 +32,15 @@ from market_pulse import ENTERED, MARKET_PULSE_ID, spot_time  # noqa: E402
 
 BOT_USER_ID = 311181
 STALE_AFTER = REFRESH_AFTER + timedelta(days=3)
+MAX_QUESTIONS = 10_000  # far above any season; without a number the library stops at the first 100
 CANCELLED = ("annulled", "ambiguous")  # these score nothing, so a missing forecast costs nothing
+
+
+async def all_matching(client: MetaculusClient, api_filter: ApiFilter) -> list[MetaculusQuestion]:
+    """Every question that matches, page after page."""
+    return await client.get_questions_matching_filter(
+        api_filter, num_questions=MAX_QUESTIONS, error_if_question_target_missed=False
+    )
 
 
 async def find_missed(
@@ -46,7 +54,7 @@ async def find_missed(
         group_question_mode="unpack_subquestions",
         open_time_gt=since,
     )
-    questions = await client.get_questions_matching_filter(api_filter)
+    questions = await all_matching(client, api_filter)
     now = datetime.now(timezone.utc)
     closed = [q for q in questions if q.close_time and q.close_time <= now]
     missed = [q for q in closed if not q.already_forecasted and getattr(q, "resolution_string", None) not in CANCELLED]
@@ -62,7 +70,7 @@ async def find_missed_spot(
         allowed_statuses=["open", "closed", "resolved"],
         group_question_mode="unpack_subquestions",
     )
-    questions = await MetaculusClient().get_questions_matching_filter(api_filter)
+    questions = await all_matching(MetaculusClient(), api_filter)
     due, missed = missed_spot(questions, since, datetime.now(timezone.utc))
     return due, due, missed
 
