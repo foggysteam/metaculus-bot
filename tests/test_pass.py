@@ -699,6 +699,20 @@ def test_timeout_kills_a_call_and_its_children() -> None:
     assert (datetime.now(timezone.utc) - started).total_seconds() < 45
 
 
+def test_a_timeout_says_what_the_raw_data_tool_was_doing() -> None:
+    import tempfile
+
+    import claude_code_llm
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "fetches.jsonl"
+        assert claude_code_llm.describe_fetches(str(path)) == ""  # nothing fetched
+        rows = [{"url": "https://a.org/x", "seconds": 1.5, "error": None}, {"url": "https://slow.ro/y", "seconds": 40.0, "error": "x"}]
+        path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+        said = claude_code_llm.describe_fetches(str(path))
+    assert "2 raw-data fetches took 4" in said and "1 failed" in said and "slowest 40.0s at slow.ro" in said, said
+
+
 PERCENTILES = (1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99)
 SWISS_REGIONS = SimpleNamespace(lower_bound=1.5, upper_bound=25.5, open_lower_bound=True, open_upper_bound=True, zero_point=None, cdf_size=25)
 

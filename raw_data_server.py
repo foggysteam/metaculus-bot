@@ -16,6 +16,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -33,6 +34,11 @@ HEADERS = {
 BLOCKED_HOSTS = ("metaculus.com",)
 MAX_BYTES = 12_000_000
 MAX_REDIRECTS = 5
+# Research can open 50 pages of one site, one at a time, so a site that stops answering would use up
+# the whole research call. Each fetch is cut off here, and a host that was cut off twice is skipped.
+FETCH_SECONDS = 40
+MAX_STALLS = 2
+_stalls: dict[str, int] = {}
 MAX_OUTPUT_CHARS = 16_000
 DEFAULT_LINES = 80
 MAX_LINES = 400
@@ -124,6 +130,32 @@ def download(url: str) -> tuple[str, int, str, bytes, bool]:
                     break
             return url, r.status_code, r.headers.get("content-type", ""), bytes(body), cut
     raise ValueError(f"Too many redirects from {url}")
+
+
+def download_in_time(url: str) -> tuple[str, int, str, bytes, bool]:
+    """download, but given up after FETCH_SECONDS in all: the timeouts of requests are per read, so a
+    site that sends a little at a time can go on for ever."""
+    host = (urlsplit(url).hostname or "").lower()
+    if _stalls.get(host, 0) >= MAX_STALLS:
+        raise TimeoutError(f"{host} is not answering, so it is skipped for the rest of this research. Use another source.")
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["result"] = download(url)
+        except Exception as e:  # noqa: BLE001 - raised again below, in the caller's thread
+            outcome["error"] = e
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(FETCH_SECONDS)
+    error = outcome.get("error")
+    if thread.is_alive() or isinstance(error, requests.Timeout):
+        _stalls[host] = _stalls.get(host, 0) + 1
+        raise TimeoutError(f"{host} did not answer in time")
+    if error:
+        raise error
+    return outcome["result"]
 
 
 class _PageText(HTMLParser):
@@ -229,7 +261,8 @@ def select(lines: list[str], contains: str | None, start_line: int | None, max_l
 
 def fetch_raw(url: str, contains: str | None = None, start_line: int | None = None, max_lines: int = DEFAULT_LINES, raw: bool = False) -> str:
     max_lines = max(1, min(int(max_lines or DEFAULT_LINES), MAX_LINES))
-    final_url, status, content_type, body, cut = download(url)
+    started = time.time()
+    final_url, status, content_type, body, cut = download_in_time(url)
     lines, notes = to_lines(final_url, content_type, body, bool(raw))
     chosen, view = select(lines, contains, start_line, max_lines)
     out = [
@@ -248,11 +281,11 @@ def fetch_raw(url: str, contains: str | None = None, start_line: int | None = No
     text = "\n".join(out)
     if len(text) > MAX_OUTPUT_CHARS:
         text = text[:MAX_OUTPUT_CHARS] + "\n[Cut at the output limit: narrow it with contains, start_line or max_lines.]"
-    _log(url, status, len(body), len(lines), contains, None)
+    _log(url, status, len(body), len(lines), contains, None, time.time() - started)
     return text
 
 
-def _log(url: str, status: int | None, size: int, lines: int, contains: str | None, error: str | None) -> None:
+def _log(url: str, status: int | None, size: int, lines: int, contains: str | None, error: str | None, seconds: float) -> None:
     """One line per call, so a run can show what the researcher read."""
     path = os.environ.get("RAW_DATA_LOG")
     if not path:
@@ -266,6 +299,7 @@ def _log(url: str, status: int | None, size: int, lines: int, contains: str | No
         "lines": lines,
         "contains": contains,
         "error": error,
+        "seconds": round(seconds, 1),
     }
     try:
         with open(path, "a", encoding="utf-8") as f:
@@ -290,12 +324,12 @@ def handle(message: dict) -> dict | None:
     elif method == "tools/list":
         reply["result"] = {"tools": [TOOL]}
     elif method == "tools/call" and params.get("name") == TOOL["name"]:
-        args = params.get("arguments") or {}
+        args, started = params.get("arguments") or {}, time.time()
         try:
             text, is_error = fetch_raw(**{k: args[k] for k in TOOL["inputSchema"]["properties"] if k in args}), False
         except Exception as e:  # noqa: BLE001 - tell the model, keep serving
             text, is_error = f"Could not fetch: {e}", True
-            _log(str(args.get("url")), None, 0, 0, args.get("contains"), str(e)[:200])
+            _log(str(args.get("url")), None, 0, 0, args.get("contains"), str(e)[:200], time.time() - started)
         reply["result"] = {"content": [{"type": "text", "text": text}], "isError": is_error}
     else:
         reply["error"] = {"code": -32601, "message": f"Unknown method {method}"}

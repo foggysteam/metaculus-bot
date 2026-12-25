@@ -44,7 +44,7 @@ from market_pulse import spot_time
 logger = logging.getLogger(__name__)
 
 # Bump on every change that can alter forecasts, so results can be traced to a version.
-BOT_VERSION = "2026-12-24.1"  # 24 Dec: multiple choice sharpened by power 1.3 instead of 1.5 (FutureEval and MiniBench)
+BOT_VERSION = "2026-12-25.1"  # 25 Dec: a site that stalls is cut off and skipped, so it cannot use up a research call
 
 # The model that researches and forecasts. Named in full, since the "opus" alias moves to a new model
 # whenever .claude-code-version is raised, and a new model is tested before it goes live. Opus 5.6

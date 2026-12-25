@@ -61,6 +61,32 @@ def test_redirect_to_private_address_is_refused() -> None:
         s.requests.get, s.refusal = real_get, real_refusal
 
 
+def test_a_site_that_stalls_is_cut_off_then_skipped() -> None:
+    import time
+
+    real, limit = s.download, s.FETCH_SECONDS
+    calls: list[str] = []
+
+    def slow(url: str):
+        calls.append(url)
+        time.sleep(0 if "fine" in url else 5)
+        return url, 200, "text/plain", b"hello", False
+
+    s.download, s.FETCH_SECONDS = slow, 0.2
+    s._stalls.clear()
+    try:
+        started = time.time()
+        for i in range(10):
+            reply = s.handle({"id": i, "method": "tools/call", "params": {"name": "fetch_raw", "arguments": {"url": f"https://stuck.org/{i}"}}})
+            assert reply["result"]["isError"], reply
+        assert time.time() - started < 2 and len(calls) == s.MAX_STALLS, calls
+        assert "Use another source" in reply["result"]["content"][0]["text"]
+        assert "hello" in s.fetch_raw("https://fine.org/a")  # other sites still work
+    finally:
+        s.download, s.FETCH_SECONDS = real, limit
+        s._stalls.clear()
+
+
 def test_csv_default_view_keeps_header_and_newest_rows() -> None:
     body = "\n".join(["date,value"] + [f"2026-{i:04d},{i}" for i in range(500)]).encode()
     lines, _ = s.to_lines("https://x.org/a.csv", "text/csv", body, False)

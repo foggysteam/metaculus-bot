@@ -21,6 +21,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from forecasting_tools import GeneralLlm
 
@@ -35,6 +36,9 @@ current_question_id: contextvars.ContextVar[str] = contextvars.ContextVar(
 as_of_date: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "as_of_date", default=None
 )
+
+# Where the raw-data tool of the call being started notes its fetches, so a timeout can say what it did.
+_fetch_log: contextvars.ContextVar[str] = contextvars.ContextVar("_fetch_log", default="")
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a careful, well-calibrated professional forecaster. "
@@ -89,6 +93,24 @@ USAGE_LEDGER = UsageLedger()
 
 # Limits how many CLI processes run at once (subscription rate limits).
 _PROCESS_LIMIT = asyncio.Semaphore(int(os.getenv("CLAUDE_MAX_PARALLEL", "3")))
+
+
+def describe_fetches(path: str) -> str:
+    """What the raw-data tool did during a call that timed out, for its error message."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            fetches = [json.loads(line) for line in f if line.strip()]
+    except (OSError, ValueError):
+        return ""
+    if not fetches:
+        return ""
+    slowest = max(fetches, key=lambda x: x.get("seconds") or 0)
+    idle = time.time() - os.path.getmtime(path)
+    return (
+        f" ({len(fetches)} raw-data fetches took {sum(x.get('seconds') or 0 for x in fetches):.0f}s, "
+        f"{sum(1 for x in fetches if x.get('error'))} failed, slowest {slowest.get('seconds')}s at "
+        f"{urlsplit(slowest['url']).hostname}, last one ended {idle:.0f}s before the timeout)"
+    )
 
 
 def remove_long_dashes(text: str) -> str:
@@ -209,8 +231,9 @@ class ClaudeCodeLlm(GeneralLlm):
     @staticmethod
     def _raw_data_config() -> str:
         env = {"RAW_DATA_QUESTION": current_question_id.get()}
-        if os.getenv("RAW_DATA_LOG"):
-            env["RAW_DATA_LOG"] = os.environ["RAW_DATA_LOG"]
+        log = os.getenv("RAW_DATA_LOG") or _fetch_log.get()
+        if log:
+            env["RAW_DATA_LOG"] = log
         server = {"command": sys.executable, "args": [str(RAW_DATA_SERVER)], "env": env}
         return json.dumps({"mcpServers": {"rawdata": server}})
 
@@ -226,6 +249,8 @@ class ClaudeCodeLlm(GeneralLlm):
                 # The prompt goes in via a file rather than a pipe: the CLI gives
                 # up if stdin is empty for 3s, which a busy event loop can cause.
                 prompt_path = os.path.join(workdir, "prompt.txt")
+                fetch_log = os.path.join(workdir, "fetches.jsonl")
+                _fetch_log.set(fetch_log)
                 with open(prompt_path, "w", encoding="utf-8") as f:
                     f.write(prompt)
                 with open(prompt_path, "rb") as prompt_file:
@@ -244,9 +269,10 @@ class ClaudeCodeLlm(GeneralLlm):
                         )
                     except asyncio.TimeoutError:
                         await self._kill(proc)
-                        self._record(question_id, start, {}, ok=False, error="timeout")
+                        detail = describe_fetches(fetch_log)
+                        self._record(question_id, start, {}, ok=False, error=f"timeout{detail}")
                         raise TimeoutError(
-                            f"Claude Code call timed out after {self.timeout}s"
+                            f"Claude Code call timed out after {self.timeout}s{detail}"
                         )
 
         out_text = stdout.decode("utf-8", errors="replace").strip()
